@@ -8,9 +8,13 @@ public static partial class MatchRules
     enum CreditMatch { None, Partial, Equivalent }
     const string OriginalCastLabel = @"Original\s+(?:(?<year>[0-9]{4})\s+)?(?<location>[\p{L}\p{M}.'’ -]+?)\s+Cast(?:\s+Recording)?";
 
-    // Use explicit separators for partial credits and preserve names such as AC/DC.
-    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s+/\s+|[,;&、]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Use explicit separators for partial credits and preserve names with unspaced slashes.
+    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s+/\s+|\s*[×✕]\s*|[,;&、]", LabelOptions)]
     private static partial Regex ExplicitCreditSeparator();
+    [GeneratedRegex(@"^(?<title>.+?)\s*[\(\[]\s*(?:feat(?:uring)?\.?|ft\.?|with)\s+(?<artist>[^()\[\]]+)[\)\]]\s*$", LabelOptions)]
+    private static partial Regex BracketedTitleCredit();
+    [GeneratedRegex(@"^(?<title>.+?)\s+(?:feat(?:uring)?\.?|ft\.?)\s+(?<artist>.+?)\s*$", LabelOptions)]
+    private static partial Regex TrailingTitleCredit();
     [GeneratedRegex(@"\s+and\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CreditConjunction();
     [GeneratedRegex(@"^(?<show>.+)\s+[\(\[]?" + OriginalCastLabel + @"[\)\]]?$",
@@ -18,6 +22,19 @@ public static partial class MatchRules
     private static partial Regex OriginalCastCredit();
     [GeneratedRegex(@"^(?:The\s+)?" + OriginalCastLabel + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OriginalCastEnsemble();
+
+    static Track WithTitleCredit(Track track)
+    {
+        var credit = BracketedTitleCredit().Match(track.Title);
+        if (!credit.Success)
+            credit = TrailingTitleCredit().Match(track.Title);
+        if (!credit.Success)
+            return track;
+
+        string artist = credit.Groups["artist"].Value.Trim();
+        return Normalize(artist).Length == 0 ? track
+            : track with { Title = credit.Groups["title"].Value.TrimEnd(), Artist = track.Artist + " & " + artist };
+    }
 
     static HashSet<string> CreditKeys(IEnumerable<string> credits)
         => credits.Select(Normalize).Where(name => name.Length > 0).ToHashSet(StringComparer.Ordinal);
@@ -43,8 +60,8 @@ public static partial class MatchRules
         if (match == CreditMatch.None)
             return default;
 
-        bool sameAlbum = CatalogAlbumMatches(local.Album, source.Album)
-            || SameOriginalCastRelease(local.Album, source.Album, sourceCredits, hasAllPerformers || equivalent);
+        bool sameAlbum = SameOriginalCastRelease(local.Album, source.Album, sourceCredits, hasAllPerformers || equivalent)
+            || CatalogAlbumMatches(local.Album, source.Album);
         return (match, sameAlbum);
     }
 

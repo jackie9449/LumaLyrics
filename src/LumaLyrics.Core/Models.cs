@@ -4,7 +4,7 @@ public enum PlayState { Closed, Stopped, Paused, Playing }
 public enum PositionQuality { Unavailable, Estimated, Reliable }
 public sealed record Track(string Title, string Artist, string Album, double? DurationMs)
 {
-    public string Fingerprint => string.Join("|", MatchRules.Normalize(Title), MatchRules.Normalize(Artist), MatchRules.Normalize(Album));
+    public string Fingerprint => string.Join("|", MatchRules.NormalizeTrackKey(Title), MatchRules.NormalizeTrackKey(Artist), MatchRules.NormalizeTrackKey(Album));
 }
 public sealed record PlaybackSnapshot(string SessionId, long Generation, long Revision, Track Track,
     PlayState Status, double? Rate, double? PositionMs, DateTimeOffset? TimelineUtc,

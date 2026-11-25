@@ -1,13 +1,65 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 namespace LumaLyrics.Core;
 public static partial class MatchRules
 {
-    [GeneratedRegex(@"[\p{P}\p{Z}\s]+") ] private static partial Regex Punctuation();
-    [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|remaster(?:ed)?|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)] private static partial Regex Version();
-    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s*[,&;/、]\s*",RegexOptions.IgnoreCase)]private static partial Regex ArtistSeparator();
-    public static string Normalize(string value) => Punctuation().Replace(value.Normalize(NormalizationForm.FormKC).ToLowerInvariant(), "");
-    [GeneratedRegex(@"(?:[\(\[【]|[\s-])\s*(ライブ|ライヴ|raibu|リミックス|rimikkusu|アコースティック|akōsutikku|akosutikku|インストゥルメンタル|insutorumentaru|リマスター|rimasutā|rimasuta)(?=\s|[\)\]】]|$)",RegexOptions.IgnoreCase)]private static partial Regex JapaneseVersion();
+    enum NameMatch { None, Exact, JapaneseReading }
+
+    const RegexOptions LabelOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    const string RemasterLabel = @"(?:[0-9]{4}\s+)?remaster(?:ed)?";
+    const string AlbumEditionLabel = RemasterLabel
+        + @"|[0-9]+(?:st|nd|rd|th)\s+anniversary(?:\s*/\s*deluxe)?|deluxe(?:\s+(?:edition|version))?|(?:special|expanded)\s+edition|super\s+deluxe(?:\s+edition)?";
+    const string TitleRemasterLabel = "(?:" + RemasterLabel + "|リマスター|rimasutā|rimasuta)";
+
+    [GeneratedRegex(@"[\p{P}\p{Z}\s]+")]
+    private static partial Regex Punctuation();
+    [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)]
+    private static partial Regex Version();
+    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s*[,&;/、×✕]\s*", RegexOptions.IgnoreCase)]
+    private static partial Regex ArtistSeparator();
+    [GeneratedRegex(@"(?:[\(\[【]|[\s-])\s*(ライブ|ライヴ|raibu|リミックス|rimikkusu|アコースティック|akōsutikku|akosutikku|インストゥルメンタル|insutorumentaru)(?=\s|[\)\]】]|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex JapaneseVersion();
+    [GeneratedRegex(@"\s+[-–—]\s*(EP|Single)\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex ReleaseSuffix();
+    [GeneratedRegex(@"(?:\(\s*(?:" + AlbumEditionLabel + @")\s*\)|\[\s*(?:" + AlbumEditionLabel + @")\s*\])\s*\z", LabelOptions)]
+    private static partial Regex AlbumEditionSuffix();
+    [GeneratedRegex(@"(?:\(\s*" + TitleRemasterLabel + @"\s*\)|\[\s*" + TitleRemasterLabel + @"\s*\]|\s+[-–—]\s*" + TitleRemasterLabel + @")\s*\z", LabelOptions)]
+    private static partial Regex TitleRemasterSuffix();
+    [GeneratedRegex(@"^(?<title>.+?)\s*\(\s*(?:extrait\s+de|from)\s+(?<album>(?:[^()]|\([^()]*\))+)\)\s*\z", LabelOptions)]
+    private static partial Regex AlbumExtractTitle();
+
+    // Personal databases use this normalization for persisted track fingerprints.
+    internal static string NormalizeTrackKey(string value)
+        => Punctuation().Replace(value.Normalize(NormalizationForm.FormKC).ToLowerInvariant(), "");
+
+    public static string Normalize(string value)
+    {
+        string text = value.Normalize(NormalizationForm.FormKC).ToLowerInvariant();
+        var folded = new StringBuilder(text.Length);
+        foreach (char ch in text)
+        {
+            if (ch <= '\x7f' || char.IsSurrogate(ch))
+            {
+                folded.Append(ch);
+                continue;
+            }
+
+            string decomposed = ch.ToString().Normalize(NormalizationForm.FormD);
+            if (decomposed[0] is >= 'a' and <= 'z')
+            {
+                foreach (char part in decomposed)
+                    if (CharUnicodeInfo.GetUnicodeCategory(part) != UnicodeCategory.NonSpacingMark)
+                        folded.Append(part);
+            }
+            else
+            {
+                folded.Append(ch);
+            }
+        }
+        return Punctuation().Replace(folded.ToString(), "");
+    }
+
     static string Versions(string value)
     {
         value=value.Normalize(NormalizationForm.FormKC);
@@ -17,29 +69,75 @@ public static partial class MatchRules
             "リミックス" or "rimikkusu"=>"remix",
             "アコースティック" or "akōsutikku" or "akosutikku"=>"acoustic",
             "インストゥルメンタル" or "insutorumentaru"=>"instrumental",
-            _=>"remaster"
+            var label=>label
         }));
         return string.Join("|",labels.Distinct().Order());
     }
-    [GeneratedRegex(@"\s+[-–—]\s*(EP|Single)\s*$",RegexOptions.IgnoreCase)]private static partial Regex ReleaseSuffix();
-    static bool AlbumReadingMatches(string left,string right)
+    static string StripAlbumEdition(string album)
     {
-        if(JapaneseKana.SameReading(left,right))return true;
-        var first=ReleaseSuffix().Match(left);
-        var second=ReleaseSuffix().Match(right);
-        if(first.Success && second.Success && !first.Groups[1].Value.Equals(second.Groups[1].Value,StringComparison.OrdinalIgnoreCase))return false;
-        return (first.Success || second.Success) && JapaneseKana.SameReading(ReleaseSuffix().Replace(left,""),ReleaseSuffix().Replace(right,""));
+        while (AlbumEditionSuffix().Match(album) is { Success: true } edition)
+        {
+            string name = album[..edition.Index].TrimEnd();
+            if (Normalize(name).Length == 0)
+                break;
+            album = name;
+        }
+        return album;
     }
-    public static bool AlbumMatches(string left,string right)=>Normalize(left)==Normalize(right) || AlbumReadingMatches(left,right);
 
-    public static bool CatalogAlbumMatches(string left,string right)
+    static (string Name, string Release) ReadAlbum(string album)
     {
-        if(string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))return false;
-        var first=ReleaseSuffix().Match(left);
-        var second=ReleaseSuffix().Match(right);
-        if(first.Success && second.Success && !first.Groups[1].Value.Equals(second.Groups[1].Value,StringComparison.OrdinalIgnoreCase))return false;
-        return CatalogRecordingMatch.SameName(ReleaseSuffix().Replace(left,""),ReleaseSuffix().Replace(right,""));
+        string name = StripAlbumEdition(album);
+        var suffix = ReleaseSuffix().Match(name);
+        return suffix.Success ? (StripAlbumEdition(name[..suffix.Index]), suffix.Groups[1].Value) : (name, "");
     }
+
+    static NameMatch CompareNames(string left, string right)
+        => CatalogRecordingMatch.SameName(left, right) ? NameMatch.Exact
+            : JapaneseKana.SameReading(left, right) ? NameMatch.JapaneseReading : NameMatch.None;
+
+    static NameMatch CompareAlbums(string left, string right, bool allowReading = true)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+            return NameMatch.None;
+
+        var (first, firstRelease) = ReadAlbum(left);
+        var (second, secondRelease) = ReadAlbum(right);
+        if (firstRelease.Length > 0 && secondRelease.Length > 0
+            && !firstRelease.Equals(secondRelease, StringComparison.OrdinalIgnoreCase))
+            return NameMatch.None;
+
+        bool stripped = first != left || second != right;
+        if (CatalogRecordingMatch.SameName(left, right) || (stripped && CatalogRecordingMatch.SameName(first, second)))
+            return NameMatch.Exact;
+        return allowReading && (JapaneseKana.SameReading(left, right) || (stripped && JapaneseKana.SameReading(first, second)))
+            ? NameMatch.JapaneseReading : NameMatch.None;
+    }
+
+    public static bool AlbumMatches(string left, string right) => CompareAlbums(left, right) != NameMatch.None;
+
+    public static bool CatalogAlbumMatches(string left, string right) => CompareAlbums(left, right, allowReading: false) == NameMatch.Exact;
+
+    static NameMatch CompareAlbumExtractTitle(Track annotated, Track other, bool sameAlbumAndCloseDuration)
+    {
+        var extract = AlbumExtractTitle().Match(annotated.Title);
+        if (!extract.Success)
+            return NameMatch.None;
+
+        var titleMatch = CompareNames(extract.Groups["title"].Value, other.Title);
+        if (titleMatch == NameMatch.None)
+            return NameMatch.None;
+
+        string subtitle = extract.Groups["album"].Value.Trim();
+        if (subtitle.Length >= 2 && subtitle[0] is '\'' or '"' && subtitle[0] == subtitle[^1])
+            subtitle = subtitle[1..^1].Trim();
+        if (Normalize(subtitle).Length == 0)
+            return NameMatch.None;
+
+        return sameAlbumAndCloseDuration || CatalogAlbumMatches(subtitle, annotated.Album) || CatalogAlbumMatches(subtitle, other.Album)
+            ? titleMatch : NameMatch.None;
+    }
+
     public static bool SameRecordingVersion(Track left,Track right)
         =>Versions(left.Title+" "+left.Album)==Versions(right.Title+" "+right.Album);
 
@@ -72,24 +170,57 @@ public static partial class MatchRules
             double seconds=Math.Abs(track.DurationMs!.Value-c.Track.DurationMs!.Value)/1000;
             return new(c,1,true,$"发行曲目已核对 · 时长差 {seconds:0.0} 秒");
         }
-        bool titleExact = Normalize(track.Title) == Normalize(c.Track.Title) && !string.IsNullOrWhiteSpace(track.Title);
-        bool artistExact = (Normalize(track.Artist) == Normalize(c.Track.Artist) ||
-            string.Join("|",ArtistSeparator().Split(track.Artist).Select(Normalize).Where(x=>x.Length>0).Order())==string.Join("|",ArtistSeparator().Split(c.Track.Artist).Select(Normalize).Where(x=>x.Length>0).Order())) && !string.IsNullOrWhiteSpace(track.Artist);
-        bool titleReading=!titleExact && JapaneseKana.SameReading(track.Title,c.Track.Title);
-        bool artistReading=!artistExact && ArtistReadingMatches(track.Artist,c.Track.Artist);
-        bool albumExact=Normalize(track.Album)==Normalize(c.Track.Album) && !string.IsNullOrWhiteSpace(track.Album);
-        bool albumReading=!albumExact && AlbumReadingMatches(track.Album,c.Track.Album);
-        bool title = titleExact || titleReading;
+        Track source = c.Track;
+        var titleMatch = CompareNames(track.Title, source.Title);
+        bool directTitleExact = titleMatch == NameMatch.Exact;
+        var albumMatch = CompareAlbums(track.Album, source.Album);
+        double? delta = track.DurationMs.HasValue && source.DurationMs.HasValue
+            ? Math.Abs(track.DurationMs.Value - source.DurationMs.Value) : null;
+
+        if (titleMatch == NameMatch.None)
+        {
+            var creditedTrack = WithTitleCredit(track);
+            var creditedSource = WithTitleCredit(source);
+            if (creditedTrack != track || creditedSource != source)
+            {
+                titleMatch = CompareNames(creditedTrack.Title, creditedSource.Title);
+                if (titleMatch != NameMatch.None)
+                {
+                    track = creditedTrack;
+                    source = creditedSource;
+                }
+            }
+        }
+        if (titleMatch == NameMatch.None)
+        {
+            string titleBase = TitleRemasterSuffix().Replace(track.Title, "");
+            string sourceBase = TitleRemasterSuffix().Replace(source.Title, "");
+            if (titleBase != track.Title || sourceBase != source.Title)
+                titleMatch = CompareNames(titleBase, sourceBase);
+        }
+        if (titleMatch == NameMatch.None)
+        {
+            bool sameAlbumAndCloseDuration = albumMatch != NameMatch.None && delta <= 2000;
+            titleMatch = CompareAlbumExtractTitle(track, source, sameAlbumAndCloseDuration);
+            if (titleMatch == NameMatch.None)
+                titleMatch = CompareAlbumExtractTitle(source, track, sameAlbumAndCloseDuration);
+        }
+
+        bool artistExact = (Normalize(track.Artist) == Normalize(source.Artist) ||
+            string.Join("|",ArtistSeparator().Split(track.Artist).Select(Normalize).Where(x=>x.Length>0).Order())==string.Join("|",ArtistSeparator().Split(source.Artist).Select(Normalize).Where(x=>x.Length>0).Order())) && !string.IsNullOrWhiteSpace(track.Artist);
+        bool titleReading = titleMatch == NameMatch.JapaneseReading;
+        bool artistReading = !artistExact && ArtistReadingMatches(track.Artist, source.Artist);
+        bool albumReading = albumMatch == NameMatch.JapaneseReading;
+        bool title = titleMatch != NameMatch.None;
         bool sameArtist = artistExact || artistReading;
-        var (credits, sameRelease) = title && !sameArtist ? CompareCollaborativeCredits(track, c.Track) : default;
-        bool corroboratedCredits = sameRelease && CatalogRecordingMatch.PlausibleDuration(track.DurationMs, c.Track.DurationMs);
-        bool album = albumExact || albumReading || corroboratedCredits;
-        bool differentVersion = !SameRecordingVersion(track, c.Track);
-        double? delta = track.DurationMs.HasValue && c.Track.DurationMs.HasValue ? Math.Abs(track.DurationMs.Value - c.Track.DurationMs.Value) : null;
+        var (credits, sameRelease) = title && !sameArtist ? CompareCollaborativeCredits(track, source) : default;
+        bool corroboratedCredits = sameRelease && CatalogRecordingMatch.PlausibleDuration(track.DurationMs, source.DurationMs);
+        bool album = albumMatch != NameMatch.None || corroboratedCredits;
+        bool differentVersion = !SameRecordingVersion(track, source);
         bool partialCredits = corroboratedCredits && credits == CreditMatch.Partial;
-        bool castCredit = !sameArtist && !corroboratedCredits && titleExact && albumExact
-            && MatchesOriginalCastEnsemble(track, c.Track.Artist);
-        bool verifiedCast = castCredit && track.DurationMs is > 0 && c.Track.DurationMs is > 0 && delta <= 2000;
+        bool castCredit = !sameArtist && !corroboratedCredits && directTitleExact
+            && CatalogRecordingMatch.SameName(track.Album, source.Album) && MatchesOriginalCastEnsemble(track, source.Artist);
+        bool verifiedCast = castCredit && track.DurationMs is > 0 && source.DurationMs is > 0 && delta <= 2000;
         double artistWeight = sameArtist || (corroboratedCredits && credits == CreditMatch.Equivalent) ? .30
             : partialCredits ? .22 : verifiedCast ? .20 : 0;
         double score = (title ? .4 : 0) + artistWeight + (delta <= 2000 ? .2 : delta <= 5000 ? .1 : 0) + (album ? .1 : 0);
