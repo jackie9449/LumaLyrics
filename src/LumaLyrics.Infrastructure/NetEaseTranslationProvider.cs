@@ -80,6 +80,25 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         catch(HttpRequestException){throw new LyricsProviderException("无法连接中文译文来源，稍后重试。");}
         finally{gate.Release();}
     }
+
+    async Task<JsonDocument> GetAlbumDetailAsync(long albumId,CancellationToken token)
+    {
+        try
+        {
+            var detail=await GetAsync($"api/album/{albumId}",token);
+            var root=detail.RootElement;
+            if(!root.TryGetProperty("album",out var album) || album.ValueKind!=JsonValueKind.Object
+                || Integer(album,"size")<=0 || HasSongs(root) || HasSongs(album))return detail;
+
+            detail.Dispose();
+        }
+        catch(LyricsProviderException ex) when(ex.StatusCode==-462)
+        {
+            // Some albums are only available through v1.
+        }
+        return await GetAsync($"api/v1/album/{albumId}",token);
+    }
+
     public static bool RecordingMatches(Track local,Track candidate)
         =>RecordingMatches(local,new LyricsCandidate(0,candidate,null,null,false));
 
@@ -173,7 +192,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
     {
         try
         {
-            using var detail=await GetAsync($"api/album/{albumId}",token);
+            using var detail=await GetAlbumDetailAsync(albumId,token);
             if(!detail.RootElement.TryGetProperty("album",out var node) || ReadAlbum(node) is not {Count:>=2} album
                 || album.Id!=albumId || !MatchRules.CatalogAlbumMatches(track.Album,album.Name))return null;
             var songs=ParseSongs(AlbumSongsParent(detail.RootElement,node),Math.Max(30,album.Count))
@@ -266,15 +285,21 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             if(Id(song) is not {} id)continue;
             string title=Text(song,"name");
             if(title.Length==0)continue;
-            string artist=song.TryGetProperty("artists",out var ar)&&ar.ValueKind==JsonValueKind.Array?string.Join(" & ",ar.EnumerateArray().Select(a=>Text(a,"name"))):"";
-            song.TryGetProperty("album",out var album);
-            double? duration=song.TryGetProperty("duration",out var d)&&d.ValueKind==JsonValueKind.Number&&d.TryGetDouble(out var ms)?ms:null;
+            if(!song.TryGetProperty("artists",out var artists) || artists.ValueKind!=JsonValueKind.Array)
+                song.TryGetProperty("ar",out artists);
+            string artist=artists.ValueKind==JsonValueKind.Array?string.Join(" & ",artists.EnumerateArray().Select(a=>Text(a,"name"))):"";
+            if(!song.TryGetProperty("album",out var album) || album.ValueKind!=JsonValueKind.Object)
+                song.TryGetProperty("al",out album);
+            double? duration=ReadDuration(song,"duration")??ReadDuration(song,"dt");
+            int position=Integer(song,"position");
             var albumId=Id(album);
             var candidate=new LyricsCandidate(id,new(title,artist,Text(album,"name"),duration),null,null,false){ProviderName="NetEase"};
-            candidates.Add(new(candidate,albumId,Integer(song,"disc"),Integer(song,"position")));
+            candidates.Add(new(candidate,albumId,Integer(song,"disc"),position>0?position:Integer(song,"no")));
         }
         return candidates;
     }
+    static double? ReadDuration(JsonElement song,string key)
+        =>song.TryGetProperty(key,out var duration) && duration.ValueKind==JsonValueKind.Number && duration.TryGetDouble(out var ms)?ms:null;
     static long? Id(JsonElement entry)=>entry.ValueKind==JsonValueKind.Object && entry.TryGetProperty("id",out var id)
         && id.ValueKind==JsonValueKind.Number && id.TryGetInt64(out var number) && number>0?number:null;
     static int Integer(JsonElement entry,string key)

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LumaLyrics.Core;
 
 namespace LumaLyrics.Infrastructure;
@@ -10,7 +11,7 @@ internal sealed record AppleCatalogAlbum(long Id,long ArtistId,string Name,strin
 internal sealed record AppleLocalizedRelease(AppleCatalogAlbum Published,AppleCatalogAlbum Japanese);
 
 // Uses the public iTunes Search API. Only metadata is read, including when checking an album.
-internal sealed class AppleReleaseCatalog : IDisposable
+internal sealed partial class AppleReleaseCatalog : IDisposable
 {
     const int SearchLimit=24;
     const int MaximumTracks=200;
@@ -85,6 +86,11 @@ internal sealed class AppleReleaseCatalog : IDisposable
     internal static (string Artist,string Album) AlbumKey(string artist,string album)
         =>(MatchRules.Normalize(artist),MatchRules.Normalize(album));
 
+    [GeneratedRegex(@"\s+[-–—]\s*(?:EP|Single)\s*\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)]
+    private static partial Regex ReleaseSuffix();
+
+    internal static string AlbumSearchName(string album)=>ReleaseSuffix().Replace(album,"");
+
     async Task<AppleLocalizedRelease?> SearchAsync(Track track,CancellationToken token)
     {
         bool japanese=HasJapaneseText(track.Title) || HasJapaneseText(track.Album) || HasJapaneseText(track.Artist);
@@ -99,7 +105,7 @@ internal sealed class AppleReleaseCatalog : IDisposable
         if(anchors.Length==1)albumId=anchors[0].AlbumId;
         else
         {
-            string albumTerm=Uri.EscapeDataString(track.Album+" "+track.Artist);
+            string albumTerm=Uri.EscapeDataString(AlbumSearchName(track.Album)+" "+track.Artist);
             using var searchedAlbums=await ReadAsync($"search?term={albumTerm}&media=music&entity=album&limit={SearchLimit}&{storefront}",token);
             var albums=Headers(searchedAlbums).Where(a=>MatchRules.ArtistCreditsCover(track.Artist,a.Artist,0))
                 .DistinctBy(a=>a.Id).ToArray();
@@ -111,6 +117,27 @@ internal sealed class AppleReleaseCatalog : IDisposable
 
         var published=await GetAlbumAsync(albumId,"country=us",token);
         if(published is null)return null;
+        if(!japanese && anchors.Length==1 && !MatchRules.CatalogAlbumMatches(anchors[0].Track.Album,published.Name))
+        {
+            var anchor=anchors[0];
+            var display=published.Songs.FirstOrDefault(song=>song.Id==anchor.Id);
+            if(anchor.AlbumId!=published.Id || display is null || display.Disc!=anchor.Disc || display.Number!=anchor.Number
+                || !CatalogRecordingMatch.PlausibleDuration(display.Track.DurationMs,anchor.Track.DurationMs))return null;
+
+            published=published with
+            {
+                Name=anchor.Track.Album,
+                Songs=published.Songs.Select(song=>song with
+                {
+                    Track=song.Track with
+                    {
+                        Album=anchor.Track.Album,
+                        Title=song.Id==anchor.Id && !CatalogRecordingMatch.SameName(anchor.Track.Title,song.Track.Title)
+                            ?anchor.Track.Title:song.Track.Title
+                    }
+                }).ToArray()
+            };
+        }
         var localized=await GetAlbumAsync(albumId,"country=jp&lang=ja_jp",token);
         if(localized is null || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)
             return null;

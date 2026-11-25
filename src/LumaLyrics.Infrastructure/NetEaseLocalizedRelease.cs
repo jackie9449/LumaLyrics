@@ -119,14 +119,15 @@ public sealed partial class NetEaseTranslationProvider
     async Task<IReadOnlyList<CatalogSong>> MatchReleaseAsync(AppleLocalizedRelease apple,CancellationToken token)
     {
         var japanese=apple.Japanese;
-        var choices=await SearchReleasesAsync(apple,japanese.Name,token);
+        string queryAlbum=AppleReleaseCatalog.AlbumSearchName(japanese.Name);
+        var choices=await SearchReleasesAsync(apple,queryAlbum,token,allowOverLimit:false);
         if(choices is null or {Length:0})
-            choices=await SearchReleasesAsync(apple,japanese.Name+" "+japanese.Artist,token);
+            choices=await SearchReleasesAsync(apple,queryAlbum+" "+japanese.Artist,token,allowOverLimit:true);
         if(choices is null || choices.Length is 0 or >3)return [];
         IReadOnlyList<CatalogSong> verified=[];
         foreach(var choice in choices)
         {
-            using var detail=await GetAsync($"api/album/{choice.Id}",token);
+            using var detail=await GetAlbumDetailAsync(choice.Id,token);
             if(!detail.RootElement.TryGetProperty("album",out var node) || ReadAlbum(node) is not {} album
                 || album.Id!=choice.Id || !SameRelease(apple,album))continue;
             var parent=AlbumSongsParent(detail.RootElement,node);
@@ -141,13 +142,13 @@ public sealed partial class NetEaseTranslationProvider
         return verified;
     }
 
-    async Task<CatalogAlbum[]?> SearchReleasesAsync(AppleLocalizedRelease apple,string term,CancellationToken token)
+    async Task<CatalogAlbum[]?> SearchReleasesAsync(AppleLocalizedRelease apple,string term,CancellationToken token,bool allowOverLimit)
     {
         string query=Uri.EscapeDataString(term);
         using var search=await GetAsync($"api/search/get?s={query}&type=10&limit={AlbumSearchLimit}",token);
-        if(!search.RootElement.TryGetProperty("result",out var result) || result.ValueKind!=JsonValueKind.Object
-            || !result.TryGetProperty("albums",out var albums) || albums.ValueKind!=JsonValueKind.Array)return [];
-        if(Integer(result,"albumCount")>AlbumSearchLimit)return null;
+        if(!search.RootElement.TryGetProperty("result",out var result) || result.ValueKind!=JsonValueKind.Object)return [];
+        if(!allowOverLimit && Integer(result,"albumCount")>AlbumSearchLimit)return null;
+        if(!result.TryGetProperty("albums",out var albums) || albums.ValueKind!=JsonValueKind.Array)return [];
         return albums.EnumerateArray().Select(ReadAlbum).OfType<CatalogAlbum>()
             .Where(album=>SameRelease(apple,album)).DistinctBy(album=>album.Id).Take(4).ToArray();
     }
@@ -182,7 +183,10 @@ public sealed partial class NetEaseTranslationProvider
     }
 
     static JsonElement AlbumSongsParent(JsonElement root,JsonElement album)
-        =>album.TryGetProperty("songs",out var songs) && songs.ValueKind==JsonValueKind.Array?album:root;
+        =>HasSongs(album)?album:root;
+
+    static bool HasSongs(JsonElement node)
+        =>node.TryGetProperty("songs",out var songs) && songs.ValueKind==JsonValueKind.Array && songs.GetArrayLength()>0;
 
     static CatalogAlbum? ReadAlbum(JsonElement node)
     {

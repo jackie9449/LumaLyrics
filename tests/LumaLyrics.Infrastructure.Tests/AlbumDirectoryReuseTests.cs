@@ -18,11 +18,12 @@ public sealed class AlbumDirectoryReuseTests
     ];
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FirstTrackRemembersAnAlbumAndLaterTracksUseItsDirectory(bool nested)
+    [InlineData(false,false)]
+    [InlineData(false,true)]
+    [InlineData(true,false)]
+    public async Task FirstTrackRemembersAnAlbumAndLaterTracksUseItsDirectory(bool nested,bool emptyNested)
     {
-        var fixture=new Fixture(_=>Task.FromResult(Detail(nested:nested)));
+        var fixture=new Fixture(_=>Task.FromResult(Detail(nested:nested,emptyNested:emptyNested)));
         using var source=new NetEaseTranslationProvider(fixture,TimeSpan.Zero);
 
         Assert.Equal(FirstSongId,Assert.Single(await source.LookupAsync(Recordings[0],default)).Id);
@@ -39,6 +40,35 @@ public sealed class AlbumDirectoryReuseTests
         Assert.Equal(2,fixture.Searches);
         Assert.Equal(1,fixture.AlbumRequests);
         Assert.Equal(Enumerable.Range(0,4).Select(i=>FirstSongId+i),fixture.LyricIds);
+    }
+
+    [Theory]
+    [InlineData(-462)]
+    [InlineData(200)]
+    public async Task V1AlbumDetailIsReusedForLaterTracks(int primaryCode)
+    {
+        var songs=Recordings.Take(3).Select((track,i)=>(object)new
+        {
+            id=FirstSongId+i,name=track.Title,ar=new[]{new{name=track.Artist}},
+            al=new{id=AlbumId,name=track.Album},dt=track.DurationMs,no=i+1,disc="01"
+        }).ToArray();
+        var fixture=new Fixture(
+            _=>Task.FromResult(primaryCode==200?Detail(songs:[],emptyNested:true):Json(new{code=primaryCode})),
+            readV1Album:_=>Task.FromResult(Detail(songs:songs)));
+        using var source=new NetEaseTranslationProvider(fixture,TimeSpan.Zero);
+
+        Assert.Equal(FirstSongId,Assert.Single(await source.LookupAsync(Recordings[0],default)).Id);
+        Assert.Empty(fixture.AlbumPaths);
+        for(int i=1;i<3;i++)
+        {
+            var candidate=Assert.Single(await source.LookupAsync(Recordings[i],default));
+            Assert.Equal(FirstSongId+i,candidate.Id);
+            Assert.Equal(Recordings[i],candidate.Track);
+            Assert.Equal(AlbumId,candidate.CatalogAlbumId);
+        }
+
+        Assert.Equal(1,fixture.Searches);
+        Assert.Equal(new[]{$"/api/album/{AlbumId}",$"/api/v1/album/{AlbumId}"},fixture.AlbumPaths);
     }
 
     [Fact]
@@ -75,6 +105,7 @@ public sealed class AlbumDirectoryReuseTests
     [InlineData("wrong song album id")]
     [InlineData("single-track release")]
     [InlineData("too few parsed tracks")]
+    [InlineData("empty album")]
     [InlineData("not found")]
     [InlineData("service unavailable")]
     [InlineData("timeout")]
@@ -91,6 +122,7 @@ public sealed class AlbumDirectoryReuseTests
             "wrong song album id"=>Detail(second:Song(1,albumId:AlbumId+2,id:999)),
             "single-track release"=>Detail(count:1),
             "too few parsed tracks"=>Detail(songs:[Song(1)]),
+            "empty album"=>Detail(count:0,songs:[]),
             "not found"=>new(HttpStatusCode.NotFound),
             "service unavailable"=>new(HttpStatusCode.ServiceUnavailable),
             "timeout"=>throw new OperationCanceledException("Simulated non-caller album timeout."),
@@ -182,13 +214,14 @@ public sealed class AlbumDirectoryReuseTests
 
     static TaskCompletionSource Signal()=>new(TaskCreationOptions.RunContinuationsAsynchronously);
     static HttpResponseMessage Detail(bool nested=false,int count=3,string? albumName=null,long albumId=AlbumId,
-        object? second=null,object[]? songs=null)
+        object? second=null,object[]? songs=null,bool emptyNested=false)
     {
         var rows=songs??[Song(0),second??Song(1),Song(2)];
         string name=albumName??Recordings[0].Album;
         var artist=new{name=Recordings[0].Artist};
-        return nested?Json(new{code=200,album=new{id=albumId,name,artist,size=count,songs=rows}})
-            :Json(new{code=200,album=new{id=albumId,name,artist,size=count},songs=rows});
+        if(nested)return Json(new{code=200,album=new{id=albumId,name,artist,size=count,songs=rows}});
+        if(emptyNested)return Json(new{code=200,album=new{id=albumId,name,artist,size=count,songs=Array.Empty<object>()},songs=rows});
+        return Json(new{code=200,album=new{id=albumId,name,artist,size=count},songs=rows});
     }
     static object Song(int index,Track? recording=null,long albumId=AlbumId,long? id=null)
     {
@@ -198,11 +231,14 @@ public sealed class AlbumDirectoryReuseTests
     }
     static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))};
 
-    sealed class Fixture(Func<CancellationToken,Task<HttpResponseMessage>> readAlbum,string lyric=Original):HttpMessageHandler
+    sealed class Fixture(Func<CancellationToken,Task<HttpResponseMessage>> readAlbum,string lyric=Original,
+        Func<CancellationToken,Task<HttpResponseMessage>>? readV1Album=null):HttpMessageHandler
     {
+        static readonly string PrimaryAlbumPath=$"/api/album/{AlbumId}",V1AlbumPath=$"/api/v1/album/{AlbumId}";
         readonly ConcurrentQueue<Uri> requests=new();
         public int Searches=>requests.Count(uri=>uri.AbsolutePath=="/api/search/get");
-        public int AlbumRequests=>requests.Count(uri=>uri.AbsolutePath==$"/api/album/{AlbumId}");
+        public IEnumerable<string> AlbumPaths=>requests.Select(uri=>uri.AbsolutePath).Where(path=>path==PrimaryAlbumPath || path==V1AlbumPath);
+        public int AlbumRequests=>AlbumPaths.Count();
         public IEnumerable<long> LyricIds=>requests.Where(uri=>uri.AbsolutePath=="/api/song/lyric")
             .Select(uri=>long.Parse(uri.Query.Split('&',2)[0][4..]));
 
@@ -210,7 +246,8 @@ public sealed class AlbumDirectoryReuseTests
         {
             var uri=request.RequestUri!;
             requests.Enqueue(uri);
-            if(uri.AbsolutePath==$"/api/album/{AlbumId}")return readAlbum(token);
+            if(uri.AbsolutePath==PrimaryAlbumPath)return readAlbum(token);
+            if(uri.AbsolutePath==V1AlbumPath && readV1Album is not null)return readV1Album(token);
             if(uri.AbsolutePath=="/api/song/lyric")
                 return Task.FromResult(Json(new{code=200,lrc=new{lyric},tlyric=new{lyric="[00:03]晨光照到水面"}}));
             Assert.Equal("/api/search/get",uri.AbsolutePath);
