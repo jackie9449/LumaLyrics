@@ -44,6 +44,31 @@ public class AutomaticMatchingTests
         Assert.True(AutomaticLyricsMatcher.Assess(new(1,track,null,null,true)).Accepted);
         Assert.Null(AutomaticLyricsMatcher.Select(track,[new(1,track,null,null,false)]));
     }
+    [Fact]
+    public void StructuredNetEaseCreditsDoNotInvalidateTimedLyrics()
+    {
+        string headers = "[00:00.00-1] 作词 : Writer A\n[00:00.00-1] 作曲 : Composer A\n"
+            + "[00:00.00-1] 编曲 : Arranger A\n[00:00.00-1] 制作人 : Producer A\n";
+        string raw = headers + Timed();
+        var document = new LrcParser().Parse(raw);
+
+        Assert.Empty(document.Warnings);
+        Assert.Equal(raw, document.Raw);
+        Assert.Equal(plain.Split('\n'), document.Groups.Select(group => group.Text));
+
+        var assessment = AutomaticLyricsMatcher.Assess(Candidate() with { SyncedLyrics = raw });
+        Assert.True(assessment.Accepted, assessment.Reason);
+    }
+
+    [Theory]
+    [InlineData("[00:00.00-1]Composer credit")]
+    [InlineData("[00:00.00-1] 作曲 Composer A")]
+    public void MalformedNetEaseCreditsStillWarn(string header)
+    {
+        var document = new LrcParser().Parse(header + "\n" + Timed());
+
+        Assert.Equal("第 1 行：跳过无效时间标签", Assert.Single(document.Warnings));
+    }
     [Fact] public void StaticFallbackUsesIndependentPlainTextOrTrulyUntimedProviderText()
     {
         var broken=Candidate() with{SyncedLyrics="[00:99]Malformed source time"};

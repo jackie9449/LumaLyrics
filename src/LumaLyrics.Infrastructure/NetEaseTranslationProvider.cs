@@ -238,7 +238,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         {
             using var json=await GetAsync($"api/song/lyric?id={item.Id}&lv=-1&kv=-1&tv=-1",token);
             string original=Nested(json.RootElement,"lrc");
-            if(string.IsNullOrWhiteSpace(original))return null;
+            if (string.IsNullOrWhiteSpace(original) || NetEaseRecording.IsCreditsOnlyPlaceholder(original)) return null;
             bool instrumental=NetEaseRecording.IsExplicitInstrumental(original);
             return new(item.Id,item.Track,instrumental?"":original,Nested(json.RootElement,"tlyric"),$"https://music.163.com/#/song?id={item.Id}")
             {

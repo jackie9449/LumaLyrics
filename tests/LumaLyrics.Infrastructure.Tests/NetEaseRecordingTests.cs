@@ -17,7 +17,19 @@ public class NetEaseRecordingTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
-            object value=request.RequestUri!.AbsolutePath.Contains("search")?new{code=200,result=new{songs=new[]{new{id=91,name=Local.Title,artists=new[]{new{name=artist??Local.Artist}},album=new{name=Local.Album},duration=Local.DurationMs}}}}:new{code=200,nolyric=noLyric,lrc=new{lyric}};
+            object value;
+            if (request.RequestUri!.AbsolutePath.Contains("search"))
+            {
+                var songs = new[] { new { id = 91, name = Local.Title, artists = new[] { new { name = artist ?? Local.Artist } },
+                    album = new { name = Local.Album }, duration = Local.DurationMs } };
+                string query = Uri.EscapeDataString($"{Local.Title} {Local.Artist}");
+                if (!request.RequestUri.Query.StartsWith($"?s={query}&", StringComparison.Ordinal)) songs = [];
+                value = new { code = 200, result = new { songs } };
+            }
+            else
+            {
+                value = new { code = 200, nolyric = noLyric, lrc = new { lyric } };
+            }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))});
         }
     }
@@ -35,7 +47,14 @@ public class NetEaseRecordingTests
         Assert.True(LibraryPrefetcher.QualityOf(binding, Local));
         Assert.False(LibraryPrefetcher.QualityOf(binding, Local with { Album = "Different release" }));
     }
-    [Theory][InlineData("[99:00.00]纯音乐，请欣赏",true)][InlineData("",false)][InlineData("[00:01]We sing\n[00:05]纯音乐，请欣赏",false)]
+    [Theory]
+    [InlineData("[99:00.00]纯音乐，请欣赏",true)]
+    [InlineData("",false)]
+    [InlineData("[00:01]We sing\n[00:05]纯音乐，请欣赏",false)]
+    [InlineData("[00:00.00] 作词 : 无\n[00:01.00-1] 作曲 : Composer A",false)]
+    [InlineData("[00:00.00-1] 作曲 : Composer A\n[00:04]Synthetic vocal line\n[00:05.00]纯音乐，请欣赏",false)]
+    [InlineData("[00:00.00-1] 作曲 Composer A\n[00:05.00]纯音乐，请欣赏",false)]
+    [InlineData("作词 : 无\n[00:00:00-1][00:01] 錄音：Engineer A\n[00:05.00]純音樂，請欣賞",true)]
     public async Task OnlyAnExplicitWholeResponseMarkerCanProduceInstrumental(string raw,bool instrumental)
     {
         using var provider=new NetEaseTranslationProvider(new Handler(raw,true),TimeSpan.Zero);
@@ -47,5 +66,56 @@ public class NetEaseRecordingTests
             Assert.Empty(candidate.Content);var binding=new LyricsBinding("b","t","",candidate.SourceLabel,false,0,true,false,candidate.RawJson);
             Assert.True(LibraryPrefetcher.QualityOf(binding,Local));
         }
+        else Assert.Equal(raw, candidate.Content);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task InstrumentalEvidenceWithStructuredCreditsPassesLookupAndCacheValidation(int creditCount)
+    {
+        string[] credits =
+        [
+            "[00:00.00] 作词 : 无",
+            "[00:01.00-1] 作曲 : Composer A",
+            "[00:02.00] 编曲 : Arranger A",
+            "[00:03.00] 制作人 : Producer A"
+        ];
+        string raw = "[ti:Synthetic recording]\r\n[re:Synthetic LRC]\r\n\r\n"
+            + string.Join("\r\n", credits.Take(creditCount)) + "\r\n[00:05.00]纯音乐，请欣赏";
+        using var provider = new NetEaseTranslationProvider(new Handler(raw), TimeSpan.Zero);
+
+        var match = Assert.Single(await provider.LookupAsync(Local, default));
+        var candidate = match.OriginalCandidate;
+        Assert.True(candidate.Instrumental);
+        Assert.Empty(candidate.Content);
+        Assert.Equal(raw, match.InstrumentalEvidence);
+
+        var binding = new LyricsBinding("b", "t", candidate.Content, candidate.SourceLabel, false, 0, true, ProviderJson: candidate.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding, Local));
+    }
+
+    [Theory]
+    [InlineData("[00:00.00-1] 作词 : Composer A\n[00:00.00-1] 作曲 : Composer B")]
+    [InlineData("\r\n [00:00:00-1] 作詞：Composer A\r\n\t\r\n[00:00-2] 製作人：Producer A\r\n")]
+    public async Task CreditsOnlyPlaceholderReportsMatchedRecordingWithoutLyrics(string raw)
+    {
+        using var provider = new ResilientLyricsProvider(new EmptyPrimary(), new NetEaseTranslationProvider(new Handler(raw), TimeSpan.Zero));
+
+        var result = await provider.CompleteLookupAsync(Local, null, default);
+        Assert.Empty(result);
+        Assert.NotNull(result.TranslationCandidates);
+        Assert.Empty(result.TranslationCandidates);
+        Assert.Empty(result.UnavailableSources);
+        Assert.Equal(LyricsCatalogStatus.MatchedWithoutLyrics, result.CatalogStatus);
+        Assert.Equal("已找到对应曲目，但来源未提供原词", LyricsLookupDiagnosis.Describe(Local, result));
+    }
+
+    sealed class EmptyPrimary : ILyricsProvider
+    {
+        public Task<IReadOnlyList<LyricsCandidate>> LookupAsync(Track track, CancellationToken token)
+            => Task.FromResult<IReadOnlyList<LyricsCandidate>>([]);
     }
 }
