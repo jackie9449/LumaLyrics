@@ -42,16 +42,20 @@ public partial class OverlaySurface : UserControl
     {
         pendingText?.Abort();pendingText=null;
         bool motion=animate && appearance.Animations && !reduceMotion && SystemParameters.ClientAreaAnimation;
+        bool showCurrentChinese=!string.IsNullOrEmpty(CurrentTranslation) && !string.IsNullOrEmpty(CurrentText);
+        bool showNextChinese=appearance.TwoLines && !string.IsNullOrEmpty(NextTranslation) && !string.IsNullOrEmpty(NextText);
+        CurrentChinese.Visibility=CurrentChineseHost.Visibility=showCurrentChinese?Visibility.Visible:Visibility.Collapsed;
+        NextChinese.Visibility=NextChineseHost.Visibility=showNextChinese?Visibility.Visible:Visibility.Collapsed;
         ReplaceLine(CurrentLine,OutgoingCurrent,CurrentText??"",1,motion);
         ReplaceLine(NextLine,OutgoingNext,NextText??"",appearance.NextOpacity,motion && appearance.TwoLines);
-        CurrentChinese.Text=CurrentTranslation??"";NextChinese.Text=NextTranslation??"";
-        foreach(var line in new[]{CurrentLine,NextLine,OutgoingCurrent,OutgoingNext,CurrentChinese,NextChinese})
+        ReplaceLine(CurrentChinese,OutgoingCurrentChinese,showCurrentChinese?CurrentTranslation??"":"",.83,motion);
+        ReplaceLine(NextChinese,OutgoingNextChinese,showNextChinese?NextTranslation??"":"",appearance.NextOpacity*.85,motion && appearance.TwoLines);
+        foreach(var line in new[]{CurrentLine,NextLine,OutgoingCurrent,OutgoingNext})
         {
-            string? language=ReferenceEquals(line,CurrentChinese)||ReferenceEquals(line,NextChinese)?LyricFontRenderer.ChineseLanguage(line.Text,appearance.FontLanguage):PreviewLanguage;
-            string family=LyricFontRenderer.Apply(line,appearance,language);if(ReferenceEquals(line,CurrentLine))renderedFont=family+", Global User Interface";
+            string family=LyricFontRenderer.Apply(line,appearance,PreviewLanguage);if(ReferenceEquals(line,CurrentLine))renderedFont=family+", Global User Interface";
         }
-        CurrentChinese.Visibility=CurrentChinese.Text.Length>0 && !string.IsNullOrEmpty(CurrentText)?Visibility.Visible:Visibility.Collapsed;
-        NextChinese.Visibility=appearance.TwoLines && NextChinese.Text.Length>0 && !string.IsNullOrEmpty(NextText)?Visibility.Visible:Visibility.Collapsed;
+        foreach(var line in new[]{CurrentChinese,NextChinese,OutgoingCurrentChinese,OutgoingNextChinese})
+            LyricFontRenderer.Apply(line,appearance,LyricFontRenderer.ChineseLanguage(line.Text,appearance.FontLanguage));
     }
     void ReplaceLine(TextBlock incoming,TextBlock outgoing,string text,double opacity,bool animate)
     {
@@ -75,10 +79,18 @@ public partial class OverlaySurface : UserControl
     }
     static void StopLine(TextBlock incoming,TextBlock outgoing,double opacity)
     {
+        if(incoming.RenderTransform is TranslateTransform enter)enter.BeginAnimation(TranslateTransform.YProperty,null);
+        if(outgoing.RenderTransform is TranslateTransform exit)exit.BeginAnimation(TranslateTransform.YProperty,null);
         incoming.Tag=null;incoming.BeginAnimation(OpacityProperty,null);incoming.Opacity=opacity;incoming.RenderTransform=Transform.Identity;
         outgoing.BeginAnimation(OpacityProperty,null);outgoing.Opacity=0;outgoing.Text="";outgoing.RenderTransform=Transform.Identity;
     }
-    void StopTransitions(){StopLine(CurrentLine,OutgoingCurrent,1);StopLine(NextLine,OutgoingNext,appearance.NextOpacity);}
+    void StopTransitions()
+    {
+        StopLine(CurrentLine,OutgoingCurrent,1);
+        StopLine(NextLine,OutgoingNext,appearance.NextOpacity);
+        StopLine(CurrentChinese,OutgoingCurrentChinese,.83);
+        StopLine(NextChinese,OutgoingNextChinese,appearance.NextOpacity*.85);
+    }
     internal (double Opacity,double OutgoingOpacity,string Text,string OutgoingText) TransitionState=>(CurrentLine.Opacity,OutgoingCurrent.Opacity,CurrentLine.Text,OutgoingCurrent.Text);
     internal double CurrentCenterY=>CurrentHost.TranslatePoint(new Point(0,CurrentHost.ActualHeight/2),this).Y;
     internal double CurrentHeight=>CurrentHost.ActualHeight;
@@ -94,7 +106,7 @@ public partial class OverlaySurface : UserControl
         UpdatePreviewBackdrop();
         Lines.Margin=new(a.Padding,Math.Max(12,a.Padding*.65),a.Padding,Math.Max(12,a.Padding*.65));
         var weight=a.Weight switch{"Normal"=>FontWeights.Normal,"Medium"=>FontWeights.Medium,"Bold"=>FontWeights.Bold,_=>FontWeights.SemiBold};
-        foreach(var line in new[]{CurrentLine,NextLine,OutgoingCurrent,OutgoingNext,CurrentChinese,NextChinese})
+        foreach(var line in new[]{CurrentLine,NextLine,OutgoingCurrent,OutgoingNext,CurrentChinese,NextChinese,OutgoingCurrentChinese,OutgoingNextChinese})
         {
             line.Foreground=Solid(a.Color);line.FontWeight=weight;
             line.TextAlignment=Enum.Parse<TextAlignment>(a.Alignment);
@@ -103,8 +115,12 @@ public partial class OverlaySurface : UserControl
         CurrentLine.FontSize=OutgoingCurrent.FontSize=a.FontSize;CurrentLine.LineHeight=OutgoingCurrent.LineHeight=a.FontSize*1.4;
         NextLine.FontSize=OutgoingNext.FontSize=a.FontSize*a.NextScale;NextLine.LineHeight=OutgoingNext.LineHeight=NextLine.FontSize*1.45;
         NextLine.Opacity=a.NextOpacity;NextLine.FontWeight=OutgoingNext.FontWeight=FontWeights.Normal;NextHost.Margin=new(0,a.LineGap,0,0);
-        CurrentChinese.FontSize=Math.Max(12,a.FontSize*.56);CurrentChinese.LineHeight=CurrentChinese.FontSize*1.5;CurrentChinese.Opacity=.83;CurrentChinese.FontWeight=FontWeights.Normal;
-        NextChinese.FontSize=Math.Max(11,a.FontSize*a.NextScale*.68);NextChinese.LineHeight=NextChinese.FontSize*1.5;NextChinese.Opacity=a.NextOpacity*.85;NextChinese.FontWeight=FontWeights.Normal;
+        CurrentChinese.FontSize=OutgoingCurrentChinese.FontSize=Math.Max(12,a.FontSize*.56);
+        CurrentChinese.LineHeight=OutgoingCurrentChinese.LineHeight=CurrentChinese.FontSize*1.5;
+        CurrentChinese.FontWeight=OutgoingCurrentChinese.FontWeight=FontWeights.Normal;
+        NextChinese.FontSize=OutgoingNextChinese.FontSize=Math.Max(11,a.FontSize*a.NextScale*.68);
+        NextChinese.LineHeight=OutgoingNextChinese.LineHeight=NextChinese.FontSize*1.5;
+        NextChinese.FontWeight=OutgoingNextChinese.FontWeight=FontWeights.Normal;
         NextHost.Visibility=a.TwoLines?Visibility.Visible:Visibility.Collapsed;
         FlushText(false);UpdateClip();
     }

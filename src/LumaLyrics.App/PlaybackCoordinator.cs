@@ -37,6 +37,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     public string AppleOriginalStatus {get;private set;}="只读取已展开的 Apple Music 动态歌词；不会自动打开原生窗口或面板。";
     public event Action? Updated;
     public event Action<byte[]?>? ArtworkChanged;
+    internal event Action<DecodedArtwork>? DecodedArtworkChanged;
     public PlaybackCoordinator(Dispatcher dispatcher, SettingsStore store, AppSettings settings)
         : this(dispatcher,store,settings,null) { }
     internal PlaybackCoordinator(Dispatcher dispatcher, SettingsStore store, AppSettings settings,ILyricsProvider? manualProvider)
@@ -174,8 +175,8 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
             foregroundLookupActive=false;
             lookup?.Cancel(); requests.Next(); Document = null; Binding = null; Candidates = [];Translation=null;
             LyricsStatus = s is null ? "等待 Apple Music；也可以手动查找和导入" : "正在查找歌词…";
-            ArtworkChanged?.Invoke(null);
             Interlocked.Increment(ref artworkRequestVersion);
+            PublishArtwork(null,DecodedArtwork.Empty);
             if (s is not null) { _ = LookupAsync(false); _ = LoadArtworkAsync(s); }
         }
         else if (durationArrived && s is not null && Binding is null) _ = LookupAsync(false);
@@ -187,7 +188,8 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
         var serial=Interlocked.Increment(ref artworkRequestVersion);
         try
         {
-            var cached=await Task.Run(()=>{using var artwork=new ArtworkCache(store.Root);return artwork.Find(expected.Track);},lifetime.Token);
+            var token=lifetime.Token;
+            var cached=await Task.Run(()=>{using var artwork=new ArtworkCache(store.Root);return artwork.Find(expected.Track);},token);
             byte[]? bytes=cached?.Bytes;
             if(cached?.HighResolution!=true)
             {
@@ -198,7 +200,12 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
                     catch(InvalidDataException){if(cached is null)bytes=session;}
                 }
             }
-            if(!disposed && serial==artworkRequestVersion && Snapshot?.SessionId==expected.SessionId && Snapshot.Generation==expected.Generation && Snapshot.Revision==expected.Revision)ArtworkChanged?.Invoke(bytes);
+            var decoded=await DecodeArtworkAsync(bytes,token);
+            await dispatcher.InvokeAsync(()=>
+            {
+                if(disposed || serial!=artworkRequestVersion || Snapshot?.SessionId!=expected.SessionId || Snapshot.Generation!=expected.Generation || Snapshot.Revision!=expected.Revision)return;
+                PublishArtwork(bytes,decoded);
+            });
         }
         catch(OperationCanceledException){}
         catch (Exception e) { store.Logger.Warn("Artwork","Could not load playback artwork",e); }
@@ -208,16 +215,32 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
         var serial=Interlocked.Increment(ref artworkRequestVersion);
         try
         {
-            var cached=await Task.Run(()=>{using var artwork=new ArtworkCache(store.Root);return artwork.Find(expected);},lifetime.Token);
-            if(!disposed && serial==artworkRequestVersion && Snapshot is null && ManualTrack==expected)ArtworkChanged?.Invoke(cached?.Bytes);
+            var token=lifetime.Token;
+            var cached=await Task.Run(()=>{using var artwork=new ArtworkCache(store.Root);return artwork.Find(expected);},token);
+            var bytes=cached?.Bytes;
+            var decoded=await DecodeArtworkAsync(bytes,token);
+            await dispatcher.InvokeAsync(()=>
+            {
+                if(disposed || serial!=artworkRequestVersion || Snapshot is not null || ManualTrack!=expected)return;
+                PublishArtwork(bytes,decoded);
+            });
         }
         catch(OperationCanceledException){}
         catch(Exception e){store.Logger.Warn("Artwork","Could not load artwork for manual selection",e);}
     }
+    Task<DecodedArtwork> DecodeArtworkAsync(byte[]? bytes,CancellationToken token)=>
+        Task.Run(()=>DecodedArtwork.Decode(bytes,(message,ex)=>store.Logger.Warn("Artwork",message,ex)),token);
+    void PublishArtwork(byte[]? bytes,DecodedArtwork decoded)
+    {
+        DecodedArtworkChanged?.Invoke(decoded);
+        ArtworkChanged?.Invoke(bytes);
+    }
     public Task RefreshArtworkAsync()=>Snapshot is { } s?LoadArtworkAsync(s):ManualTrack is { } track?LoadManualArtworkAsync(track):Task.CompletedTask;
     void SetManualTrack(Track track)
     {
-        ManualTrack=track;ArtworkChanged?.Invoke(null);_=LoadManualArtworkAsync(track);
+        ManualTrack=track;
+        PublishArtwork(null,DecodedArtwork.Empty);
+        _=LoadManualArtworkAsync(track);
     }
     public async Task LookupAsync(bool force)
     {

@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     readonly List<TextBlock> translationBlocks=[];ChineseTranslation? displayedTranslation;bool displayedTranslationEnabled;
     string displayedChineseScript="original";string[] displayOriginalLines=[],displayTranslationLines=[];
     ArtworkPalette? artworkPalette;
+    int artworkFadeVersion, scrollAnimationVersion;
     public bool CanRecoverOverlay => tray?.Visible == true;
     internal static string AppVersion { get; } = ReadAppVersion();
     static string ReadAppVersion()
@@ -57,7 +58,7 @@ public partial class MainWindow : Window
         overlay=new(this,vm,settings);
         RefreshMainTranslationToggle();
         SelectUiTheme(settings.UiTheme,false);
-        coordinator.Updated+=Update; coordinator.ArtworkChanged+=SetArtwork;
+        coordinator.Updated+=Update; coordinator.DecodedArtworkChanged+=ApplyDecodedArtwork;
         // Timeline text/position must be ready for rendering, rather than waiting
         // behind ordinary input work at Background priority.
         timer=new DispatcherTimer(TimeSpan.FromMilliseconds(33),DispatcherPriority.Render,(_,_)=>Tick(),Dispatcher);
@@ -187,6 +188,8 @@ public partial class MainWindow : Window
     void BuildLyrics()
     {
         bool sameDocument=ReferenceEquals(displayed,coordinator.Document);double previousScroll=LyricsScroll.VerticalOffset;var browsingUntil=manualUntil;
+        StopLyricScrollAnimation();
+        for(int i=0;i<lyricBlocks.Count;i++)ClearLyricRowClocks(lyricBlocks[i],translationBlocks[i]);
         displayed=coordinator.Document;displayedTranslation=coordinator.Translation;displayedTranslationEnabled=settings.ShowChineseTranslation;currentIndex=-2;lyricBlocks.Clear();translationBlocks.Clear();LyricLines.Children.Clear();
         displayedChineseScript=ChineseScriptDisplay.Normalize(settings.ChineseScript);
         displayOriginalLines=displayed is null?[]:displayed.IsSynced?displayed.Groups.Select(g=>g.Text).ToArray():displayed.Raw.Split('\n');
@@ -208,12 +211,15 @@ public partial class MainWindow : Window
         if(empty)return;
         foreach(var text in displayOriginalLines)
         {
-            var line=new TextBlock{Text=string.IsNullOrWhiteSpace(text)?" ":text,TextWrapping=TextWrapping.Wrap,FontSize=24,LineHeight=36,Margin=new(0,0,0,24),Foreground=(Brush)FindResource("MutedBrush")};
-            line.SetResourceReference(TextBlock.FontFamilyProperty,"LyricFont");
             string translation=displayedTranslationEnabled && displayed!.IsSynced?displayTranslationLines[lyricBlocks.Count]:"";
-            var translated=new TextBlock{Text=translation,TextWrapping=TextWrapping.Wrap,FontSize=16,LineHeight=26,Margin=new(0,5,0,24),Visibility=translation.Length>0?Visibility.Visible:Visibility.Collapsed};
+            bool paired=translation.Length>0;
+            var line=new TextBlock{Text=string.IsNullOrWhiteSpace(text)?" ":text,TextWrapping=TextWrapping.Wrap,
+                RenderTransform=new ScaleTransform(),RenderTransformOrigin=new(0,paired?.75:.5)};
+            line.SetResourceReference(TextBlock.FontFamilyProperty,"LyricFont");
+            var translated=new TextBlock{Text=translation,TextWrapping=TextWrapping.Wrap,RenderTransform=new ScaleTransform(),
+                RenderTransformOrigin=new(0,.25),Visibility=paired?Visibility.Visible:Visibility.Collapsed};
             translated.SetResourceReference(TextBlock.ForegroundProperty,"MutedBrush");
-            if(translation.Length>0){line.Margin=new(0);var pair=new StackPanel();pair.Children.Add(line);pair.Children.Add(translated);LyricLines.Children.Add(pair);}else LyricLines.Children.Add(line);
+            if(paired){var pair=new StackPanel();pair.Children.Add(line);pair.Children.Add(translated);LyricLines.Children.Add(pair);}else LyricLines.Children.Add(line);
             lyricBlocks.Add(line);translationBlocks.Add(translated);
         }
         if(sameDocument){manualUntil=browsingUntil;scrollProgrammatically=true;LyricsScroll.ScrollToVerticalOffset(previousScroll);scrollProgrammatically=false;}
@@ -256,67 +262,159 @@ public partial class MainWindow : Window
     public static readonly DependencyProperty AnimatedOffsetProperty=DependencyProperty.Register("AnimatedOffset",typeof(double),typeof(MainWindow),new PropertyMetadata(0d,(d,e)=>{var w=(MainWindow)d;w.scrollProgrammatically=true;w.LyricsScroll.ScrollToVerticalOffset((double)e.NewValue);w.scrollProgrammatically=false;}));
     void StyleLyricLines(int oldIndex,int newIndex)
     {
-        bool motion=oldIndex>=0 && newIndex>=0 && settings.OverlayAnimations && !settings.ReduceMotion && SystemParameters.ClientAreaAnimation;
-        var duration=TimeSpan.FromMilliseconds(Math.Min(260,OverlayAppearance.From(settings).TransitionMs));
-        for(int i=0;i<lyricBlocks.Count;i++)
+        if(lyricBlocks.Count==0)return;
+        bool lineChange=oldIndex>=0 && newIndex>=0;
+        bool motion=lineChange && !settings.ReduceMotion && SystemParameters.ClientAreaAnimation;
+        var design=ThemeDesign.For(settings.UiTheme);
+        var textColor=((SolidColorBrush)FindResource("TextBrush")).Color;
+        var mutedColor=((SolidColorBrush)FindResource("MutedBrush")).Color;
+        var duration=TimeSpan.FromMilliseconds(260);
+        var ease=motion?new QuarticEase{EasingMode=EasingMode.EaseOut}:null;
+
+        void StyleRow(int i)
         {
-            // A normal line transition changes just two rows. Theme/layout/initial
-            // calls use oldIndex=-1 and deliberately restyle the entire document.
-            if(oldIndex>=0 && newIndex>=0 && i!=oldIndex && i!=newIndex)continue;
-            var line=lyricBlocks[i];bool active=i==newIndex;
-            if(i<translationBlocks.Count){translationBlocks[i].FontSize=(active?19:16)*playbackTextScale;translationBlocks[i].LineHeight=translationBlocks[i].FontSize*1.5;translationBlocks[i].Opacity=active?.95:.72;}
-            double oldSize=line.FontSize*(line.RenderTransform is ScaleTransform prior?prior.ScaleX:1),oldOpacity=line.Opacity;
-            var color=((SolidColorBrush)FindResource(active?"TextBrush":"MutedBrush")).Color;
-            var priorColor=line.Foreground is SolidColorBrush previous?previous.Color:color;
-            var design=ThemeDesign.For(settings.UiTheme);
-            line.FontSize=Math.Clamp((active?34:24)*playbackTextScale*design.LyricScale,active?27:18,active?38.08:30);line.LineHeight=line.FontSize*1.45;line.Margin=i<translationBlocks.Count && translationBlocks[i].Visibility==Visibility.Visible?new Thickness(0):new Thickness(0,0,0,24*playbackTextScale);line.FontWeight=active?design.Weight:FontWeights.Normal;
-            line.BeginAnimation(OpacityProperty,null);line.Opacity=active?1:ThemeManager.Current.IsDark?.65:.82;line.RenderTransform=Transform.Identity;
-            var brush=new SolidColorBrush(color);line.Foreground=brush;
-            if(!motion || i!=oldIndex && i!=newIndex)continue;
-            var ease=new CubicEase{EasingMode=EasingMode.EaseOut};var scale=new ScaleTransform(1,1);line.RenderTransformOrigin=new(0,.5);line.RenderTransform=scale;
-            var x=new DoubleAnimation(oldSize/line.FontSize,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
-            var y=new DoubleAnimation(oldSize/line.FontSize,1,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
-            var opacity=new DoubleAnimation(oldOpacity,line.Opacity,duration){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
-            var tint=new ColorAnimation(priorColor,color,duration){FillBehavior=FillBehavior.Stop};
-            x.Completed+=(_,_)=>scale.BeginAnimation(ScaleTransform.ScaleXProperty,null);
-            y.Completed+=(_,_)=>scale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
-            opacity.Completed+=(_,_)=>{if(ReferenceEquals(line.Foreground,brush))line.BeginAnimation(OpacityProperty,null);};
-            tint.Completed+=(_,_)=>brush.BeginAnimation(SolidColorBrush.ColorProperty,null);
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty,x);scale.BeginAnimation(ScaleTransform.ScaleYProperty,y);
-            line.BeginAnimation(OpacityProperty,opacity);brush.BeginAnimation(SolidColorBrush.ColorProperty,tint);
+            var line=lyricBlocks[i];
+            var translated=translationBlocks[i];
+            bool paired=translated.Visibility==Visibility.Visible, active=i==newIndex;
+            var color=active?textColor:mutedColor;
+            if(!motion)ClearLyricRowClocks(line,translated);
+            if(!lineChange)
+            {
+                line.FontSize=Math.Clamp(34*playbackTextScale*design.LyricScale,27,38.08);
+                line.LineHeight=line.FontSize*1.45;
+                line.FontWeight=design.Id=="bauhaus"?FontWeights.SemiBold:design.Weight;
+                line.Margin=paired?new Thickness(0):new Thickness(0,0,0,14*playbackTextScale);
+                translated.FontSize=19*playbackTextScale;
+                translated.LineHeight=translated.FontSize*1.5;
+                translated.Margin=new(0,2,0,16*playbackTextScale);
+                line.Foreground=new SolidColorBrush(color);
+            }
+            var brush=(SolidColorBrush)line.Foreground;
+            double scale=active?1:.76;
+            double opacity=active?1:ThemeManager.Current.IsDark?.58:.72;
+            double translationOpacity=active?.95:.62;
+            void SetBaseValues()
+            {
+                SetBaseEmphasis(line,scale,opacity);
+                SetBaseEmphasis(translated,scale,translationOpacity);
+                brush.Color=color;
+            }
+            if(!motion){SetBaseValues();return;}
+
+            // Each replacement starts from the effective values of this row's current clocks.
+            var generation=new object();
+            line.Tag=generation;
+            AnimateEmphasis(line,scale,opacity);
+            if(paired)AnimateEmphasis(translated,scale,translationOpacity);
+            var tint=new ColorAnimation(brush.Color,color,duration){EasingFunction=ease};
+            tint.Completed+=(_,_)=>
+            {
+                if(!ReferenceEquals(line.Tag,generation))return;
+                SetBaseValues();
+                ClearLyricRowClocks(line,translated);
+            };
+            brush.BeginAnimation(SolidColorBrush.ColorProperty,tint);
         }
+
+        void AnimateEmphasis(TextBlock block,double size,double opacity)
+        {
+            DoubleAnimation To(double from,double to)=>new(from,to,duration){EasingFunction=ease};
+            var transform=(ScaleTransform)block.RenderTransform;
+            transform.BeginAnimation(ScaleTransform.ScaleXProperty,To(transform.ScaleX,size));
+            transform.BeginAnimation(ScaleTransform.ScaleYProperty,To(transform.ScaleY,size));
+            block.BeginAnimation(OpacityProperty,To(block.Opacity,opacity));
+        }
+
+        if(lineChange){StyleRow(oldIndex);if(oldIndex!=newIndex)StyleRow(newIndex);}
+        else for(int i=0;i<lyricBlocks.Count;i++)StyleRow(i);
+    }
+    static void SetBaseEmphasis(TextBlock block,double size,double opacity)
+    {
+        var transform=(ScaleTransform)block.RenderTransform;
+        transform.ScaleX=transform.ScaleY=size;
+        block.Opacity=opacity;
+    }
+    static void ClearLyricRowClocks(TextBlock line,TextBlock translated)
+    {
+        static void ClearEmphasis(TextBlock block)
+        {
+            if(block.HasAnimatedProperties)block.BeginAnimation(OpacityProperty,null);
+            if(block.RenderTransform is ScaleTransform {HasAnimatedProperties:true} transform)
+            {
+                transform.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+                transform.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+            }
+        }
+        line.Tag=null;
+        ClearEmphasis(line);
+        ClearEmphasis(translated);
+        // Translations share the theme's frozen MutedBrush. Only originals own a tint clock.
+        if(line.Foreground is SolidColorBrush {HasAnimatedProperties:true} brush)brush.BeginAnimation(SolidColorBrush.ColorProperty,null);
     }
     void CenterLine(bool jump)
     {
         if(currentIndex<0 || currentIndex>=lyricBlocks.Count)return;
-        LyricLines.UpdateLayout(); var target=lyricBlocks[currentIndex];var y=target.TranslatePoint(new Point(0,0),LyricLines).Y+LyricLines.Margin.Top-LyricsScroll.ViewportHeight*.38;
-        BeginAnimation(AnimatedOffsetProperty,null);
-        if(jump||settings.ReduceMotion) {scrollProgrammatically=true;LyricsScroll.ScrollToVerticalOffset(Math.Max(0,y));scrollProgrammatically=false;}
-        else {SetValue(AnimatedOffsetProperty,LyricsScroll.VerticalOffset);BeginAnimation(AnimatedOffsetProperty,new DoubleAnimation(LyricsScroll.VerticalOffset,Math.Max(0,y),TimeSpan.FromMilliseconds(250)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});}
+        var target=lyricBlocks[currentIndex];
+        if(jump || !target.IsMeasureValid || !target.IsArrangeValid)LyricLines.UpdateLayout();
+        // The pivot stays fixed while the glyphs scale. Recover the unscaled layout top from it.
+        double pivot=target.ActualHeight*target.RenderTransformOrigin.Y;
+        double top=target.TranslatePoint(new Point(0,pivot),LyricLines).Y-pivot;
+        double offset=Math.Clamp(top+LyricLines.Margin.Top-LyricsScroll.ViewportHeight*.38,0,LyricsScroll.ScrollableHeight);
+        int version=++scrollAnimationVersion;
+        if(jump || settings.ReduceMotion || !SystemParameters.ClientAreaAnimation)
+        {
+            SetValue(AnimatedOffsetProperty,offset);
+            BeginAnimation(AnimatedOffsetProperty,null);
+            scrollProgrammatically=true;LyricsScroll.ScrollToVerticalOffset(offset);scrollProgrammatically=false;
+            return;
+        }
+        var animation=new DoubleAnimation(LyricsScroll.VerticalOffset,offset,TimeSpan.FromMilliseconds(360)){
+            EasingFunction=new QuarticEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+        };
+        animation.Completed+=(_,_)=>{if(version==scrollAnimationVersion)BeginAnimation(AnimatedOffsetProperty,null);};
+        var clock=animation.CreateClock();
+        ApplyAnimationClock(AnimatedOffsetProperty,clock);
+        clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero,TimeSeekOrigin.BeginTime);
+        SetValue(AnimatedOffsetProperty,offset);
     }
-    void ManualScroll(object s,MouseWheelEventArgs e) {manualUntil=DateTime.UtcNow.AddSeconds(8);ReturnButton.Visibility=Visibility.Visible;BeginAnimation(AnimatedOffsetProperty,null);}
+    void StopLyricScrollAnimation()
+    {
+        ++scrollAnimationVersion;
+        if(DependencyPropertyHelper.GetValueSource(this,AnimatedOffsetProperty).IsAnimated)
+            SetValue(AnimatedOffsetProperty,LyricsScroll.VerticalOffset);
+        BeginAnimation(AnimatedOffsetProperty,null);
+    }
+    void ManualScroll(object s,MouseWheelEventArgs e) {manualUntil=DateTime.UtcNow.AddSeconds(8);ReturnButton.Visibility=Visibility.Visible;StopLyricScrollAnimation();}
     void LyricsScrollChanged(object s,ScrollChangedEventArgs e) {if(!scrollProgrammatically && LyricsScroll.IsMouseCaptureWithin){manualUntil=DateTime.UtcNow.AddSeconds(8);ReturnButton.Visibility=Visibility.Visible;}}
     void ReturnClicked(object s,RoutedEventArgs e) {ShowLyricsPage();manualUntil=DateTime.MinValue;ReturnButton.Visibility=Visibility.Collapsed;CenterLine(true);}
-    void SetArtwork(byte[]? bytes)
+    internal void SetArtwork(byte[]? bytes)=>ApplyDecodedArtwork(DecodedArtwork.Decode(bytes,(message,ex)=>store.Logger.Warn("Artwork",message,ex)));
+    void ApplyDecodedArtwork(DecodedArtwork decoded)
     {
-        Artwork.Source=null;CoverPlaceholder.Visibility=Visibility.Visible;artworkPalette=null;
-        if(bytes is not null)
+        var previous=Artwork.Source;
+        int version=++artworkFadeVersion;
+        ArtworkOutgoing.BeginAnimation(OpacityProperty,null);
+        Artwork.Source=decoded.Image;
+        CoverPlaceholder.Visibility=decoded.Image is null?Visibility.Visible:Visibility.Collapsed;
+        artworkPalette=decoded.Palette;
+        ArtworkOutgoing.Opacity=0;
+        if(!settings.ReduceMotion && SystemParameters.ClientAreaAnimation && previous is not null && !ReferenceEquals(previous,decoded.Image))
         {
-            try
+            ArtworkOutgoing.Source=previous;
+            var fade=new DoubleAnimation(1,0,TimeSpan.FromMilliseconds(280)){
+                EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+            };
+            fade.Completed+=(_,_)=>
             {
-                using var stream=new MemoryStream(bytes);
-                var frame=BitmapFrame.Create(stream,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
-                int width=frame.PixelWidth,height=frame.PixelHeight;
-                stream.Position=0;
-                var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
-                image.DecodePixelWidth=Math.Max(1,(int)Math.Round(width*Math.Min(1,1024d/Math.Max(width,height))));
-                image.StreamSource=stream;image.EndInit();image.Freeze();
-                Artwork.Source=image;CoverPlaceholder.Visibility=Visibility.Collapsed;
-                try{artworkPalette=ArtworkPaletteSampler.Extract(image);}
-                catch(Exception ex){store.Logger.Warn("Artwork","Could not derive cover palette",ex);}
-            }
-            catch(Exception ex){store.Logger.Warn("Artwork","Could not decode cover image",ex);}
+                if(version!=artworkFadeVersion)return;
+                ArtworkOutgoing.BeginAnimation(OpacityProperty,null);
+                ArtworkOutgoing.Source=null;
+                ArtworkOutgoing.Opacity=0;
+            };
+            var clock=fade.CreateClock();
+            ArtworkOutgoing.ApplyAnimationClock(OpacityProperty,clock);
+            clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero,TimeSeekOrigin.BeginTime);
         }
+        else ArtworkOutgoing.Source=null;
         playbackSidebar.View.SetCurrentArtwork(coordinator.ActiveTrack,Artwork.Source);
         ThemeManager.Apply(settings.UiTheme,artworkPalette,animate:!settings.ReduceMotion,applicationScope:Resources);
         StyleLyricLines(-1,currentIndex);
@@ -393,6 +491,10 @@ public partial class MainWindow : Window
     public async Task QuitAsync()
     {
         if(quitting)return;quitting=true;seekProbe?.Cancel();seekCancellation?.Cancel();SeekSlider.CancelEdit();timer.Stop();hotkeys?.Dispose();DisposeTray();SystemEvents.PowerModeChanged-=PowerModeChanged;SystemEvents.DisplaySettingsChanged-=DisplayChanged;
+        coordinator.DecodedArtworkChanged-=ApplyDecodedArtwork;
+        ++artworkFadeVersion;ArtworkOutgoing.BeginAnimation(OpacityProperty,null);ArtworkOutgoing.Source=null;
+        StopLyricScrollAnimation();
+        for(int i=0;i<lyricBlocks.Count;i++)ClearLyricRowClocks(lyricBlocks[i],translationBlocks[i]);
         playbackBridge.HandoffCompleted-=playbackSidebar.RequestRefresh;playbackSidebar.Dispose();musicLibrary?.Dispose();appearanceWindow?.Close();CloseEmbeddedPage();settingsWindow?.Close();overlay.Close();await coordinator.DisposeAsync();Close();System.Windows.Application.Current.Shutdown();
     }
     async Task CaptureAsync(string directory)

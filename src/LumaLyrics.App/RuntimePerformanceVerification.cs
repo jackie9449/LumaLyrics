@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LumaLyrics.Core;
@@ -30,21 +31,47 @@ public partial class MainWindow
         checks["performance.evictedCoverReloads"]=thumbnail.Get(first) is BitmapImage{PixelWidth:360};
         thumbnail.Clear();checks["performance.thumbnailClear"]=thumbnail.Count==0;
         var track=new Track("Own performance lines","Own artist","Own album",180000);
-        coordinator.Import(track,string.Join("\n",Enumerable.Range(0,80).Select(i=>$"[00:{i/2:00}.{i%2*500:000}]Own light beside the sea {i}")),"Own fixture",false);
-        settings.ReduceMotion=true;BuildLyrics();StyleLyricLines(-1,10);
-        var untouched=lyricBlocks[50].Foreground;
-        double active=lyricBlocks[10].FontSize;StyleLyricLines(10,11);
-        checks["performance.onlyAffectedRowsRestyled"]=ReferenceEquals(untouched,lyricBlocks[50].Foreground);
-        checks["performance.oldHighlightCleared"]=lyricBlocks[10].FontSize<active;
-        checks["performance.newHighlightApplied"]=lyricBlocks[11].FontSize==active;
-        StyleLyricLines(-1,11);checks["performance.fullThemeRefreshRetained"]=!ReferenceEquals(untouched,lyricBlocks[50].Foreground);
-        if(SystemParameters.ClientAreaAnimation)
+        string TimedLines(Func<int,string> line)=>string.Join("\n",Enumerable.Range(0,80).Select(i=>$"[00:{i/2:00}.{i%2*500:000}]{line(i)}"));
+        string original=TimedLines(i=>i==10?string.Join(" ",Enumerable.Repeat("We carry our light beside the sea.",8)):$"Own light beside the sea {i}");
+        bool reduce=settings.ReduceMotion, overlayAnimations=settings.OverlayAnimations, translations=settings.ShowChineseTranslation;
+        try
         {
-            settings.ReduceMotion=false;settings.OverlayAnimations=true;
-            StyleLyricLines(11,12);await Task.Delay(40);StyleLyricLines(12,13);await Task.Delay(500);
-            checks["performance.completedLineClocksReleased"]=new[]{11,12,13}.All(i=>!lyricBlocks[i].HasAnimatedProperties && lyricBlocks[i].Foreground is SolidColorBrush brush && !brush.HasAnimatedProperties && (lyricBlocks[i].RenderTransform is not ScaleTransform scale || !scale.HasAnimatedProperties));
+            settings.ReduceMotion=true;
+            coordinator.Import(track,original,"Own fixture",false);
+            coordinator.ImportChineseTranslation(TimedLines(i=>$"我们沿着海岸带着微光前行 {i}"));
+            coordinator.SetTranslationVisibility(true);
+            await coordinator.RefreshArtworkAsync();
+            await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            StyleLyricLines(-1,10);LyricLines.UpdateLayout();
+            var untouched=lyricBlocks[50].Foreground;
+            double DownstreamY()=>lyricBlocks[12].TranslatePoint(new Point(),LyricLines).Y;
+            double before=DownstreamY(),wrapHeight=lyricBlocks[10].ActualHeight;
+            StyleLyricLines(10,11);LyricLines.UpdateLayout();
+            checks["performance.zeroLayoutJumpOnLineChange"]=wrapHeight>lyricBlocks[10].LineHeight && wrapHeight==lyricBlocks[10].ActualHeight && Math.Abs(DownstreamY()-before)<.5;
+            checks["performance.onlyAffectedRowsRestyled"]=ReferenceEquals(untouched,lyricBlocks[50].Foreground);
+            bool Highlight(int i,string resource)=>((SolidColorBrush)lyricBlocks[i].Foreground).Color==((SolidColorBrush)FindResource(resource)).Color;
+            checks["performance.oldHighlightCleared"]=lyricBlocks[10].RenderTransform is ScaleTransform {ScaleX:<1} && Highlight(10,"MutedBrush");
+            checks["performance.newHighlightApplied"]=lyricBlocks[11].RenderTransform is ScaleTransform {ScaleX:1} && Highlight(11,"TextBrush");
+            StyleLyricLines(-1,11);checks["performance.fullThemeRefreshRetained"]=!ReferenceEquals(untouched,lyricBlocks[50].Foreground);
+            if(SystemParameters.ClientAreaAnimation)
+            {
+                settings.ReduceMotion=false;settings.OverlayAnimations=false;
+                static bool Moving(TextBlock block)=>block.IsVisible && block.HasAnimatedProperties && block.RenderTransform.HasAnimatedProperties;
+                static bool Settled(TextBlock block)=>!block.HasAnimatedProperties && !block.RenderTransform.HasAnimatedProperties && !block.Foreground.HasAnimatedProperties;
+                StyleLyricLines(11,12);
+                bool started=new[]{11,12}.All(i=>Moving(lyricBlocks[i]) && Moving(translationBlocks[i]) && lyricBlocks[i].Foreground.HasAnimatedProperties);
+                await Task.Delay(40);StyleLyricLines(12,13);await Task.Delay(500);
+                bool released=new[]{11,12,13}.All(i=>Settled(lyricBlocks[i]) && Settled(translationBlocks[i]));
+                checks["performance.completedLineClocksReleased"]=released;
+                checks["performance.mainLyricsIndependentOfOverlayAnimations"]=started && released &&
+                    lyricBlocks[13].RenderTransform is ScaleTransform {ScaleX:1} && translationBlocks[13].Opacity==.95;
+            }
+            else checks["performance.animationCheckMode"]="System animations disabled; transition checks not exercised";
         }
-        else checks["performance.animationCheckMode"]="System animations disabled; completed-clock check not exercised";
-        SetArtwork(null);
+        finally
+        {
+            settings.ReduceMotion=reduce;settings.OverlayAnimations=overlayAnimations;
+            coordinator.SetTranslationVisibility(translations);SetArtwork(null);
+        }
     }
 }

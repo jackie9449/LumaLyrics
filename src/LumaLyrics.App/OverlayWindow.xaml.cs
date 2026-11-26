@@ -19,7 +19,7 @@ public partial class OverlayWindow : Window
     readonly DispatcherTimer contrastTimer=new(){Interval=TimeSpan.FromMilliseconds(400)};
     bool appearanceEditing,visibleBeforeEditing,visibilityPreferenceBeforeEditing;
     bool pauseFaded;
-    int opacityVersion;
+    int opacityVersion,toolbarFadeVersion;
     bool interactiveMove,closed,transportBusy,keyboardControls;
     bool syncingTranslationToggle=true;
     HwndSource? nativeSource;
@@ -50,7 +50,7 @@ public partial class OverlayWindow : Window
         };
         foreach(var bar in new[]{Toolbar,PlaybackToolbar})
         {
-            bar.PreviewKeyDown+=(_,e)=>{keyboardControls=true;if(e.Key==Key.Escape){HideHoverControls();e.Handled=true;}};
+            bar.PreviewKeyDown+=(_,e)=>{keyboardControls=true;if(e.Key==Key.Escape){HideHoverControls();e.Handled=true;}else ResetToolbarFade();};
             bar.PreviewMouseDown+=(_,_)=>keyboardControls=false;
             bar.LostKeyboardFocus+=(_,_)=>toolbarDelay.Start();
         }
@@ -59,7 +59,11 @@ public partial class OverlayWindow : Window
         MouseEnter+=(_,_)=>{if(interactiveMove)return;ShowHoverControls();LyricSurface.SetInteraction(new(.35,0),true);};
         MouseMove+=(_,e)=>{if(interactiveMove)return;var p=e.GetPosition(LyricSurface);LyricSurface.SetInteraction(new(p.X/Math.Max(1,LyricSurface.ActualWidth),p.Y/Math.Max(1,LyricSurface.ActualHeight)),true);};
         MouseLeave+=(_,_)=>{if(interactiveMove)return;toolbarDelay.Start();LyricSurface.SetInteraction(new(.25,0),false);};
-        toolbarDelay.Tick+=(_,_)=>{toolbarDelay.Stop();if(!IsMouseOver && !Toolbar.IsMouseOver && !PlaybackToolbar.IsMouseOver && !(keyboardControls && (Toolbar.IsKeyboardFocusWithin || PlaybackToolbar.IsKeyboardFocusWithin)))HideHoverControls();};
+        toolbarDelay.Tick+=(_,_)=>{
+            toolbarDelay.Stop();
+            if(!IsMouseOver && !Toolbar.IsMouseOver && !PlaybackToolbar.IsMouseOver && !(keyboardControls && (Toolbar.IsKeyboardFocusWithin || PlaybackToolbar.IsKeyboardFocusWithin)))
+                FadeHoverControls();
+        };
         IsVisibleChanged+=(_,_)=>{if(!IsVisible)HideHoverControls();else QueueGeometryRefresh();UpdateAdaptiveText();backdrop.Refresh();};
         LocationChanged+=(_,_)=> {if(!placingStyle)stylePositionRemainder=0;if(placed)RememberPosition();QueueGeometryRefresh();backdrop.Refresh();};
         SizeChanged+=(_,_)=> { if(placed) {settings.OverlayWidth=ActualWidth;RoundRegion();}QueueGeometryRefresh();backdrop.Refresh();};
@@ -210,13 +214,41 @@ public partial class OverlayWindow : Window
     void HideClicked(object s,RoutedEventArgs e) { e.Handled=true; owner.ToggleOverlay(); }
     internal void ShowHoverControls()
     {
-        toolbarDelay.Stop();if(closed || !IsVisible || IsLocked || instrumental || appearanceEditing || interactiveMove)return;
+        ResetToolbarFade();if(closed || !IsVisible || IsLocked || instrumental || appearanceEditing || interactiveMove)return;
         EnsureVisibleBounds();UpdateToolbarLimits();
         var animation=CurrentAppearance.Animations && !settings.ReduceMotion && SystemParameters.ClientAreaAnimation?System.Windows.Controls.Primitives.PopupAnimation.Fade:System.Windows.Controls.Primitives.PopupAnimation.None;
         ToolbarPopup.PopupAnimation=animation;
         ToolbarPopup.IsOpen=true;
     }
-    internal void HideHoverControls(){toolbarDelay.Stop();keyboardControls=false;ToolbarPopup.IsOpen=false;}
+    void FadeHoverControls()
+    {
+        if(!ToolbarPopup.IsOpen || !CurrentAppearance.Animations || settings.ReduceMotion || !SystemParameters.ClientAreaAnimation)
+        {
+            HideHoverControls();return;
+        }
+        int version=++toolbarFadeVersion;
+        var fade=new DoubleAnimation(Toolbar.Opacity,0,TimeSpan.FromMilliseconds(120)){
+            EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+        };
+        fade.Completed+=(_,_)=>{if(version==toolbarFadeVersion)HideHoverControls();};
+        var clock=fade.CreateClock();
+        Toolbar.ApplyAnimationClock(OpacityProperty,clock);
+        clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero,TimeSeekOrigin.BeginTime);
+        Toolbar.Opacity=0;
+    }
+    void ResetToolbarFade()
+    {
+        toolbarDelay.Stop();
+        ++toolbarFadeVersion;
+        Toolbar.BeginAnimation(OpacityProperty,null);
+        Toolbar.Opacity=1;
+    }
+    internal void HideHoverControls()
+    {
+        ResetToolbarFade();keyboardControls=false;
+        ToolbarPopup.PopupAnimation=System.Windows.Controls.Primitives.PopupAnimation.None;
+        ToolbarPopup.IsOpen=false;
+    }
     async void TransportClicked(object sender,RoutedEventArgs e)
     {
         e.Handled=true;if(transportBusy || IsLocked || instrumental || appearanceEditing || sender is not System.Windows.Controls.Button{Tag:string action})return;
@@ -224,7 +256,7 @@ public partial class OverlayWindow : Window
         try{await (ActiveTransport=transport(action));}
         finally{transportBusy=false;PlaybackToolbar.IsEnabled=true;}
     }
-    void ToolbarEntered(object s,System.Windows.Input.MouseEventArgs e)=>toolbarDelay.Stop();
+    void ToolbarEntered(object s,System.Windows.Input.MouseEventArgs e)=>ResetToolbarFade();
     void ToolbarLeft(object s,System.Windows.Input.MouseEventArgs e){ToolbarMaterial.SetInteraction(new(.25,0),false);toolbarDelay.Start();}
     void RememberPosition(){var p=NativeWindow.Location(this);settings.OverlayLeft=p.Left;settings.OverlayTop=p.Top;}
     double DefaultBottomInset()

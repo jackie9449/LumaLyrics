@@ -7,12 +7,18 @@
     <Canvas IsHitTestVisible="False"><TextBlock x:Name="OutgoingCurrent" Width="{Binding ActualWidth,ElementName=CurrentHost}" TextWrapping="Wrap" Opacity="0"/></Canvas>
     <TextBlock x:Name="CurrentLine" TextWrapping="Wrap" TextAlignment="Center"/>
    </Grid>
-   <TextBlock x:Name="CurrentChinese" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,3,0,0"/>
+   <Grid x:Name="CurrentChineseHost" Visibility="Collapsed" Margin="0,3,0,0">
+    <Canvas IsHitTestVisible="False"><TextBlock x:Name="OutgoingCurrentChinese" Width="{Binding ActualWidth,ElementName=CurrentChineseHost}" TextWrapping="Wrap" Opacity="0"/></Canvas>
+    <TextBlock x:Name="CurrentChinese" TextWrapping="Wrap" Visibility="Collapsed"/>
+   </Grid>
    <Grid x:Name="NextHost">
     <Canvas IsHitTestVisible="False"><TextBlock x:Name="OutgoingNext" Width="{Binding ActualWidth,ElementName=NextHost}" TextWrapping="Wrap" Opacity="0"/></Canvas>
     <TextBlock x:Name="NextLine" TextWrapping="Wrap" TextAlignment="Center"/>
    </Grid>
-   <TextBlock x:Name="NextChinese" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,2,0,0"/>
+   <Grid x:Name="NextChineseHost" Visibility="Collapsed" Margin="0,2,0,0">
+    <Canvas IsHitTestVisible="False"><TextBlock x:Name="OutgoingNextChinese" Width="{Binding ActualWidth,ElementName=NextChineseHost}" TextWrapping="Wrap" Opacity="0"/></Canvas>
+    <TextBlock x:Name="NextChinese" TextWrapping="Wrap" Visibility="Collapsed"/>
+   </Grid>
   </StackPanel>
  </Grid>
 </UserControl>

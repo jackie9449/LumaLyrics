@@ -2,6 +2,14 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-11-26 · 第二批主歌词零重排动效、封面异步交叉淡入与悬浮译文过渡
+
+- 重构主窗口歌词切句逻辑：行布局统一保持激活字号与字重，切换当前句仅通过 GPU `ScaleTransform`（1.0 / 0.76）、不透明度与画刷色彩渐变表现层次，消除换行与下方歌词跳动；同步动画化双语译文行；解除主窗口歌词动效对 `OverlayAnimations` 开关的误耦合；补充动画结束与重建时的时钟清理。
+- 为主歌词滚动区 `LyricsScroll` 增加顶部与底部透明渐隐遮罩（`OpacityMask`），在 `LyricLines` 启用 `TextFormattingMode="Ideal"`；重构 `CenterLine` 按需触发布局并改用带版本号和完成释放的 360ms 四次方缓出滚动（尊重系统动画偏好）。
+- 新增 `DecodedArtwork` 与 `PlaybackCoordinator.DecodedArtworkChanged`，将封面缩放到 1024px 内的解码及 `ArtworkPaletteSampler` 取色迁出 UI 线程，并在 `MainWindow` 新增 `ArtworkOutgoing` 图层实现 280ms 封面交叉淡入。
+- 为悬浮窗 `OverlaySurface` 的 `CurrentChinese` / `NextChinese` 增加对等离场宿主与上下滑动交叉过渡，保持空行、纯音乐与校验所需的 `Visibility` 语义不变；为悬浮工具栏鼠标离开延时隐藏补充 120ms 淡出过渡并在重入、锁定、编辑、Escape 时立即取消清理。
+- `scripts/build.ps1` 的 Release 构建为 0 警告、0 错误；`scripts/test.ps1` 通过 Core 311/311、Infrastructure 757/757（共 1,068/1,068）。隔离数据目录专项验证通过：`--verify-runtime-performance` 61/61（实测换行歌词切句后下游行位移 `< 0.5px`、关闭悬浮动画时主歌词仍平滑过渡并释放原词与译文时钟）、`--verify-translations` 145/145、`--verify-overlay-transport` 101/101、`--verify-overlay-motion` 16/16、`--verify-responsive-layout` 427/427、`--verify-theme-collection` 43/43、`--verify-playback-clock` 15/15；默认全套与 `--verify-overlay-corners` 因当前 Windows 会话无可用桌面屏幕句柄在 `Graphics.CopyFromScreen` 处中止，`--verify-playback-sidebar` 通过 182/183（未通过项为既有原生模拟计时 `handoff.songMetadataDoesNotImplyActionIsReady`）。真实桌面动态帧率与切歌跟手感待人工实机复核。
+
 ## 2026-11-26 · 第一批 UI 收口、DWM 窗口框架与暂停淡出过渡
 
 - 修复「构成」主题透明图标按钮（窗口控制、上下曲及底部「重置」）残留偏移底板与底线的问题，统一为 `AppActionTemplate` 上的 `ThemeIdentity.SuppressChrome` 触发器。
