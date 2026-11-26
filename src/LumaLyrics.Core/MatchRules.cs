@@ -17,7 +17,7 @@ public static partial class MatchRules
     [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)]
     private static partial Regex Version();
     [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s*[,&;/、×✕]\s*", RegexOptions.IgnoreCase)]
-    private static partial Regex ArtistSeparator();
+    public static partial Regex ArtistSeparator();
     [GeneratedRegex(@"(?:[\(\[【]|[\s-])\s*(ライブ|ライヴ|raibu|リミックス|rimikkusu|アコースティック|akōsutikku|akosutikku|インストゥルメンタル|insutorumentaru)(?=\s|[\)\]】]|$)", RegexOptions.IgnoreCase)]
     private static partial Regex JapaneseVersion();
     [GeneratedRegex(@"\s+[-–—]\s*(EP|Single)\s*$", RegexOptions.IgnoreCase)]
@@ -35,35 +35,36 @@ public static partial class MatchRules
 
     public static string Normalize(string value)
     {
-        string text = value.Normalize(NormalizationForm.FormKC).ToLowerInvariant();
-        var folded = new StringBuilder(text.Length);
-        foreach (char ch in text)
+        string text = ChineseScript.FoldTraditional(value.Normalize(NormalizationForm.FormKC));
+        if (!Ascii.IsValid(text) && text.Any(IsLatinLetter))
         {
-            if (ch <= '\x7f' || char.IsSurrogate(ch))
+            var folded = new StringBuilder(text.Length);
+            bool latinBase = false;
+            foreach (char ch in text.Normalize(NormalizationForm.FormD))
             {
-                folded.Append(ch);
-                continue;
-            }
-
-            string decomposed = ch.ToString().Normalize(NormalizationForm.FormD);
-            if (decomposed[0] is >= 'a' and <= 'z')
-            {
-                foreach (char part in decomposed)
-                    if (CharUnicodeInfo.GetUnicodeCategory(part) != UnicodeCategory.NonSpacingMark)
-                        folded.Append(part);
-            }
-            else
-            {
+                if (char.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark)
+                {
+                    if (latinBase) continue;
+                }
+                else
+                {
+                    latinBase = IsLatinLetter(ch);
+                }
                 folded.Append(ch);
             }
+            text = folded.ToString().Normalize(NormalizationForm.FormC);
         }
-        return Punctuation().Replace(folded.ToString(), "");
+        return Punctuation().Replace(text.ToLowerInvariant(), "");
     }
+
+    public static bool IsLatinLetter(char ch) => char.IsAsciiLetter(ch) || char.IsLetter(ch)
+        && ch is >= '\u00c0' and <= '\u02af' or >= '\u1d00' and <= '\u1d25' or >= '\u1e00' and <= '\u1eff'
+            or >= '\u2c60' and <= '\u2c7f' or >= '\ua720' and <= '\ua7ff' or >= '\uab30' and <= '\uab64';
 
     static string Versions(string value)
     {
         value=value.Normalize(NormalizationForm.FormKC);
-        var labels=Version().Matches(value).Select(m=>m.Value.ToLowerInvariant()).Concat(JapaneseVersion().Matches(value).Select(m=>m.Groups[1].Value.ToLowerInvariant() switch
+        var labels=Version().Matches(value).Select(m=>Normalize(m.Value)).Concat(JapaneseVersion().Matches(value).Select(m=>m.Groups[1].Value.ToLowerInvariant() switch
         {
             "ライブ" or "ライヴ" or "raibu"=>"live",
             "リミックス" or "rimikkusu"=>"remix",

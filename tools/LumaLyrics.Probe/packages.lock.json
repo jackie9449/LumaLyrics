@@ -67,21 +67,23 @@
         "contentHash": "UIDFkA5DC3en3tOJ3Mof11yBx9kUQLsaeo/oFdvN6Bbkr9E9+VCqfIadHci8cu+I51K2Sl7XYWVl2R/mA75NBQ=="
       },
       "lumalyrics.core": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "OpenccNetLib": "[1.7.0, )",
+          "System.Formats.Cbor": "[8.0.2, )"
+        }
       },
       "lumalyrics.infrastructure": {
         "type": "Project",
         "dependencies": {
-          "LumaLyrics.Core": "[1.1.0, )",
+          "LumaLyrics.Core": "[1.3.0, )",
           "Microsoft.Data.Sqlite": "[10.0.13, )"
         }
       },
       "lumalyrics.windows": {
         "type": "Project",
         "dependencies": {
-          "LumaLyrics.Core": "[1.1.0, )",
-          "OpenccNetLib": "[1.7.0, )",
-          "System.Formats.Cbor": "[8.0.2, )"
+          "LumaLyrics.Core": "[1.3.0, )"
         }
       }
     },

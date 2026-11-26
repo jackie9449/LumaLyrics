@@ -49,12 +49,27 @@ public sealed class MatchRulesBatchOneTests
     [Theory]
     [InlineData(" É / Ê Ö Ç ", "eeoc")]
     [InlineData("か\u3099 は\u309a, ガ パ", "がぱガパ")]
-    [InlineData("漢 字 / 한 글", "漢字한글")]
+    [InlineData("漢 字 / 한 글", "汉字한글")]
+    [InlineData("測試乾燥 / 乾坤", "测试干燥乾坤")]
+    [InlineData("A\u030b / Æ\u0301", "aæ")]
     [InlineData("Ё Й / Е И", "ёйеи")]
     [InlineData("Æ/Œ/ẞ/Ø", "æœßø")]
     [InlineData("🧪 𠀀 É", "🧪𠀀e")]
-    public void NormalizationOnlyFoldsCanonicalLatinDiacritics(string value, string expected)
+    public void MatchingNormalizationPreservesOtherScripts(string value, string expected)
         => Assert.Equal(expected, MatchRules.Normalize(value));
+
+    [Fact]
+    public void ChineseScriptsMatchWithoutChangingStoredFingerprints()
+    {
+        var traditional = new Track("虛構乾燥樣本", "測試員甲", "實驗記錄", 180000);
+        var simplified = new Track("虚构干燥样本", "测试员甲", "实验记录", 180000);
+        Assert.Equal("虛構乾燥樣本|測試員甲|實驗記錄", traditional.Fingerprint);
+        Assert.NotEqual(simplified.Fingerprint, traditional.Fingerprint);
+        Assert.NotNull(AutomaticLyricsMatcher.Select(traditional, [Candidate(simplified)]));
+        Assert.NotNull(AutomaticLyricsMatcher.Select(simplified, [Candidate(traditional)]));
+        Assert.NotNull(AutomaticLyricsMatcher.Select(traditional with { Title = traditional.Title + " (現場)" },
+            [Candidate(simplified with { Title = simplified.Title + " (现场)" })]));
+    }
 
     [Fact]
     public void MarkedKanaAndRomanizedVowelsRetainTheirReadings()
