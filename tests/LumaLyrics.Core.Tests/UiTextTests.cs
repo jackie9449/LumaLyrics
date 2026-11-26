@@ -35,6 +35,23 @@ public sealed class UiTextTests : IDisposable
     }
 
     [Theory]
+    [InlineData("zh-Hans")]
+    [InlineData("zh-Hant")]
+    [InlineData("en")]
+    [InlineData("ja")]
+    public void DialogCardHeadingsResolveInEveryLanguage(string language)
+    {
+        UiText.SetLanguage(language);
+        foreach (string heading in new[] { "运行状态与媒体连接", "日志与排障", "绑定目标与搜索", "候选歌词与预览", "文件与编码", "歌词内容与解析预览" })
+        {
+            string localized = UiText.T(heading);
+            Assert.False(string.IsNullOrWhiteSpace(localized));
+            if (language == "zh-Hans") Assert.Equal(heading, localized);
+        }
+        Assert.Empty(UiText.MissingKeys);
+    }
+
+    [Theory]
     [InlineData("zh-Hans","打开日志目录","最近错误与告警","暂无错误或告警")]
     [InlineData("zh-Hant","開啟日誌目錄","最近的錯誤與警告","目前沒有錯誤或警告")]
     [InlineData("en","Open log folder","Recent errors and warnings","No errors or warnings")]

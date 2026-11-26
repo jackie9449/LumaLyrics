@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-11-26 · 第三批「纸间」衬线字体回退与次级弹窗卡片化重构
+
+- 将「纸间」主题简体中文标题与歌词回退链从 `Georgia, SimSun` 调整为 `Georgia, Source Han Serif SC, Noto Serif SC, STZhongsong, FangSong, SimSun`，并在 `UiTypography.Display` 为日语（`Source Han Serif / Noto Serif JP / Yu Mincho / MS PMincho`）和繁体中文（`Source Han Serif TC / Noto Serif TC / PMingLiU`）提供对应衬线链，保留主题字体辨识度验证要求。
+- 在 `DialogUi` 新增主题化分组卡片（`Card` / `AddCardHeading`）与自动换行操作行（`ActionRow` / `ActionButton`），将 `DiagnosticsWindow`、`CandidateWindow` 和 `ImportWindow` 改造为清晰的功能分组卡片布局，并为 `DiagnosticsWindow` 状态和异常只读文本框配置等宽回退字体，同时保留嵌入式诊断页根 `ScrollViewer`、`最近错误与告警` 的 `LabeledBy` 无障碍关联及窄窗按钮边界约束。
+- 在繁中、英语、日语本地化目录补齐 6 项新增弹窗卡片标题文案，并在 `UiTextTests` 新增四语言覆盖用例。
+- `scripts/build.ps1` 的 Release 构建为 0 警告、0 错误；`scripts/test.ps1` 通过 Core 315/315、Infrastructure 757/757（共 1,072/1,072）。隔离数据目录专项验证通过：`--verify-diagnostics` 78/78、`--verify-theme-collection` 43/43、`--verify-control-rendering` 328/328、`--verify-localization` 143/143；`--verify-application-design` 中全部 220 项 `design.*`（含六主题 `ImportWindow` 共享窗框与按钮边界）全部通过；目视检查 `collection-playback-paper.png`、`embedded-diagnostics-liquid.png` 与 `embedded-diagnostics-paper.png` 排版正常。`--verify-library-manual-lyrics` 因当前 Windows 会话无法激活前台窗口句柄而在 `GetForegroundWindow` 轮询处超时，手动右键查词流待在已解锁桌面会话复核。
+
 ## 2026-11-26 · 第二批主歌词零重排动效、封面异步交叉淡入与悬浮译文过渡
 
 - 重构主窗口歌词切句逻辑：行布局统一保持激活字号与字重，切换当前句仅通过 GPU `ScaleTransform`（1.0 / 0.76）、不透明度与画刷色彩渐变表现层次，消除换行与下方歌词跳动；同步动画化双语译文行；解除主窗口歌词动效对 `OverlayAnimations` 开关的误耦合；补充动画结束与重建时的时钟清理。

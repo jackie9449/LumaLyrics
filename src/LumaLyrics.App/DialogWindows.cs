@@ -24,6 +24,56 @@ internal static class DialogUi
     }
     public static TextBox Field(Panel p,string label,string value="") {p.Children.Add(new TextBlock{Text=label,Margin=new(0,8,0,4)});var box=new TextBox{Text=value};p.Children.Add(box);return box;}
     public static Button Button(Panel p,string label,Action clicked) {var b=new Button{Content=label,HorizontalAlignment=HorizontalAlignment.Left,Margin=new(0,12,8,0)};b.Click+=(_,_)=>clicked();p.Children.Add(b);return b;}
+    public static StackPanel Card(Panel parent, string? heading = null, string? description = null)
+    {
+        var body = new StackPanel();
+        var border = new Border
+        {
+            Child = body, BorderThickness = new(1), Padding = new(18, 16, 18, 16), Margin = new(0, 0, 0, 14)
+        };
+        ThemeManager.Bind(border, Border.BackgroundProperty, "PanelBrush");
+        ThemeManager.Bind(border, Border.BorderBrushProperty, "BorderBrush");
+        ThemeManager.Bind(border, Border.CornerRadiusProperty, "CardRadius");
+        parent.Children.Add(border);
+        if (!string.IsNullOrEmpty(heading))
+            AddCardHeading(body, heading, !string.IsNullOrEmpty(description));
+        if (!string.IsNullOrEmpty(description))
+        {
+            var hint = new TextBlock { Text = description, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) };
+            ThemeManager.Bind(hint, TextBlock.ForegroundProperty, "MutedBrush");
+            body.Children.Add(hint);
+        }
+        return body;
+    }
+
+    public static TextBlock AddCardHeading(Panel card, string text, bool hasDescription = false)
+    {
+        var heading = new TextBlock
+        {
+            Text = text, FontSize = 15, FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, hasDescription ? 4 : 10)
+        };
+        ThemeManager.Bind(heading, TextBlock.FontFamilyProperty, "DisplayFont");
+        card.Children.Add(heading);
+        return heading;
+    }
+
+    public static WrapPanel ActionRow(Panel parent)
+    {
+        var row = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new(0, 10, 0, 0) };
+        parent.Children.Add(row);
+        return row;
+    }
+
+    public static Button ActionButton(Panel row, string label, Action clicked, bool primary = false)
+    {
+        var button = Button(row, label, clicked);
+        button.Margin = new(0, 0, 8, 8);
+        if (primary)
+            button.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton");
+        return button;
+    }
+
     public static ComboBox Choice(Panel p,string label,string[] values,string selected) {p.Children.Add(new TextBlock{Text=label,Margin=new(0,8,0,0)});var b=new ComboBox{ItemsSource=values,SelectedItem=selected};p.Children.Add(b);return b;}
     public static CheckBox Check(Panel p,string label,bool value) {var b=new CheckBox{Content=label,ContentTemplate=WrappingLabel(),HorizontalContentAlignment=HorizontalAlignment.Stretch,IsChecked=value};p.Children.Add(b);return b;}
     public static Track? ManualTrack(Window owner)
@@ -43,13 +93,23 @@ public sealed class ImportWindow : Window
     {
         this.coordinator=coordinator;Title=UiText.T("浮光歌词 · 导入");
         var p=DialogUi.Panel(this,UiText.T("导入歌词"),UiText.T("预览后保存到浮光歌词本地库。原始文件不会被修改。"));
-        target=coordinator.ActiveTrack;var trackLabel=new TextBlock{Text=target is null?UiText.T("未连接歌曲，确认时可以手动填写"):UiText.F($"绑定目标：{target.Title} · {target.Artist}"),TextWrapping=TextWrapping.Wrap};p.Children.Add(trackLabel);
-        DialogUi.Button(p,UiText.T("选择 LRC / TXT 文件"),()=>{var d=new OpenFileDialog{Filter=UiText.T("歌词文件|*.lrc;*.txt"),CheckFileExists=true};if(d.ShowDialog(this)==true)Read(d.FileName);});
-        encoding=DialogUi.Choice(p,UiText.T("文件编码（乱码时切换）"),["UTF-8 / BOM","GB18030","Big5"],"UTF-8 / BOM");
-        plain=DialogUi.Check(p,UiText.T("作为静态 TXT 显示"),false);
-        content=new TextBox{AcceptsReturn=true,AcceptsTab=true,Height=230,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap,MaxLength=2*1024*1024};p.Children.Add(content);
-        preview=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new(0,12,0,0)};p.Children.Add(preview);
-        DialogUi.Button(p,UiText.T("确认导入并绑定"),Confirm);
+        var fileCard = DialogUi.Card(p, UiText.T("文件与编码"));
+        target = coordinator.ActiveTrack;
+        var targetLabel = new TextBlock { Text = target is null ? UiText.T("未连接歌曲，确认时可以手动填写") : UiText.F($"绑定目标：{target.Title} · {target.Artist}"), TextWrapping = TextWrapping.Wrap };
+        fileCard.Children.Add(targetLabel);
+        DialogUi.ActionButton(DialogUi.ActionRow(fileCard),UiText.T("选择 LRC / TXT 文件"),()=>{var d=new OpenFileDialog{Filter=UiText.T("歌词文件|*.lrc;*.txt"),CheckFileExists=true};if(d.ShowDialog(this)==true)Read(d.FileName);});
+        encoding=DialogUi.Choice(fileCard,UiText.T("文件编码（乱码时切换）"),["UTF-8 / BOM","GB18030","Big5"],"UTF-8 / BOM");
+        plain=DialogUi.Check(fileCard,UiText.T("作为静态 TXT 显示"),false);
+
+        var lyricsCard = DialogUi.Card(p, UiText.T("歌词内容与解析预览"));
+        content=new TextBox{AcceptsReturn=true,AcceptsTab=true,Height=220,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap,MaxLength=2*1024*1024};
+        lyricsCard.Children.Add(content);
+        preview = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0) };
+        ThemeManager.Bind(preview, TextBlock.ForegroundProperty, "MutedBrush");
+        lyricsCard.Children.Add(preview);
+        var actions = DialogUi.ActionRow(p);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        DialogUi.ActionButton(actions, UiText.T("确认导入并绑定"), Confirm, primary: true);
         content.TextChanged+=(_,_)=>Preview();plain.Checked+=(_,_)=>Preview();plain.Unchecked+=(_,_)=>Preview();encoding.SelectionChanged+=(_,_)=>{if(file is not null)Read(file);};
         if(path is not null)Read(path);
     }
@@ -94,9 +154,13 @@ public sealed class CandidateWindow : Window
         target=libraryTarget?.Track??coordinator.ActiveTrack;searchQuery=target;playbackTarget=coordinator.Snapshot;
         Title=UiText.T(libraryTarget is null?"浮光歌词 · 更换歌词":"手动查词");
         var p=DialogUi.Panel(this,UiText.T("选择适合这首歌的版本"),UiText.T("手动搜索只改变搜索条件，所选歌词直接应用到绑定目标。确认后锁定绑定，自动查询不会覆盖你的选择。"));
-        targetLabel=new TextBlock{Text=TargetText(),TextWrapping=TextWrapping.Wrap};p.Children.Add(targetLabel);
-        status=new TextBlock{TextWrapping=TextWrapping.Wrap};p.Children.Add(status);
-        DialogUi.Button(p,UiText.T("手动填写歌名 / 歌手搜索"),async()=>
+        var searchCard = DialogUi.Card(p, UiText.T("绑定目标与搜索"));
+        targetLabel=new TextBlock{Text=TargetText(),TextWrapping=TextWrapping.Wrap};searchCard.Children.Add(targetLabel);
+        status=new TextBlock{TextWrapping=TextWrapping.Wrap};
+        ThemeManager.Bind(status, TextBlock.ForegroundProperty, "MutedBrush");
+        searchCard.Children.Add(status);
+        var searchActions = DialogUi.ActionRow(searchCard);
+        DialogUi.ActionButton(searchActions,UiText.T("手动填写歌名 / 歌手搜索"),async()=>
         {
             if(!coordinator.Settings.OnlineLookup){notify(this,UiText.T("请先在设置中开启联网查词。"));return;}
             var query=manualTrack(this);if(query is null || closed)return;
@@ -106,15 +170,29 @@ public sealed class CandidateWindow : Window
             targetLabel.Text=TargetText();
             await SearchAsync(query);
         });
+        if(libraryTarget is null)DialogUi.ActionButton(searchActions,UiText.T("恢复自动匹配"),async()=>
+        {
+            if(closed || !ConfirmTarget())return;
+            var version=++searchVersion;searching=true;ShowCandidates([],UiText.T("正在恢复自动匹配…"));
+            await coordinator.RestoreAutoAsync();
+            if(closed || version!=searchVersion)return;
+            searching=false;ShowCandidates(coordinator.Candidates,coordinator.LyricsStatus);
+        });
+
+        var resultsCard = DialogUi.Card(p, UiText.T("候选歌词与预览"));
         list=new ListBox{Height=200};
         var candidateText=new FrameworkElementFactory(typeof(TextBlock));candidateText.SetValue(TextBlock.TextWrappingProperty,TextWrapping.Wrap);candidateText.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding(){Converter=new CandidateTextConverter()});list.ItemTemplate=new DataTemplate{VisualTree=candidateText};
-        p.Children.Add(list);preview=new TextBox{IsReadOnly=true,Height=130,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};p.Children.Add(preview);
+        resultsCard.Children.Add(list);
+        preview=new TextBox{IsReadOnly=true,Height=130,Margin=new(0,10,0,0),TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        resultsCard.Children.Add(preview);
         bool ConfirmTarget()
         {
             if(TargetIsCurrent())return true;
             notify(this,UiText.T("播放歌曲或媒体连接已改变，请重新打开更换歌词窗口确认绑定目标。"));return false;
         }
-        choose=DialogUi.Button(p,UiText.T("使用所选歌词"),()=>
+        var actions = DialogUi.ActionRow(p);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        choose=DialogUi.ActionButton(actions,UiText.T("使用所选歌词"),()=>
         {
             if(closed || searching || target is null || list.SelectedItem is not LyricsCandidate c)return;
             if(libraryTarget is {} member)
@@ -129,15 +207,7 @@ public sealed class CandidateWindow : Window
                 coordinator.SelectCandidate(target,c);
             }
             DialogResult=true;
-        });
-        if(libraryTarget is null)DialogUi.Button(p,UiText.T("恢复自动匹配"),async()=>
-        {
-            if(closed || !ConfirmTarget())return;
-            var version=++searchVersion;searching=true;ShowCandidates([],UiText.T("正在恢复自动匹配…"));
-            await coordinator.RestoreAutoAsync();
-            if(closed || version!=searchVersion)return;
-            searching=false;ShowCandidates(coordinator.Candidates,coordinator.LyricsStatus);
-        });
+        }, primary: true);
         list.SelectionChanged+=(_,_)=>
         {
             choose.IsEnabled=!searching && list.SelectedItem is LyricsCandidate;
@@ -200,10 +270,16 @@ public sealed class DiagnosticsWindow : Window
     public DiagnosticsWindow(PlaybackCoordinator c,SettingsStore store,string? hotkeyError,bool embedded=false)
     {
         Title=UiText.T("浮光歌词 · 诊断");var p=DialogUi.Panel(this,UiText.T("连接与诊断"),UiText.T("查看媒体时钟、歌词时间轴和本机连接状态。"),embedded);
-        var text=new TextBox{IsReadOnly=true,AcceptsReturn=true,Height=220,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};p.Children.Add(text);
+        var mediaCard = DialogUi.Card(p, UiText.T("运行状态与媒体连接"));
+        var text = new TextBox
+        {
+            IsReadOnly = true, AcceptsReturn = true, Height = 196, FontFamily = new("Consolas, Microsoft YaHei UI"),
+            TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        mediaCard.Children.Add(text);
         var issues = new TextBox
         {
-            IsReadOnly = true, AcceptsReturn = true, Height = 116, TextWrapping = TextWrapping.Wrap,
+            IsReadOnly = true, AcceptsReturn = true, Height = 128, FontFamily = new("Consolas, Microsoft YaHei UI"), TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         var logStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -218,27 +294,16 @@ public sealed class DiagnosticsWindow : Window
                 ? UiText.F($"详细日志已开启 · {fileName}")
                 : UiText.F($"详细日志已关闭 · {fileName}");
         }
-        Refresh();var sources=DialogUi.Choice(p,UiText.T("可用媒体来源（只在明确选择时切换）"),c.Source.SessionIds.ToArray(),c.Source.SelectedId ?? "");
-        DialogUi.Button(p,UiText.T("使用所选来源"),async()=>{if(sources.SelectedItem is string id){c.Settings.PreferredSession=id;c.SaveSettings();await c.Source.SelectAsync(id);Refresh();}});
-        DialogUi.Button(p,UiText.T("重新连接"),async()=>{await c.ReconnectAsync();Refresh();});
-        DialogUi.Button(p,UiText.T("打开本地数据目录"),()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",store.Root){UseShellExecute=true}));
-        DialogUi.Button(p,UiText.T("刷新诊断"),Refresh);
-        DialogUi.Button(p,UiText.T("打开日志目录"),()=>
-        {
-            try
-            {
-                var directory = Directory.CreateDirectory(store.Logger.LogDirectory);
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe")
-                    { UseShellExecute = true, ArgumentList = { directory.FullName } })?.Dispose();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-            {
-                store.Logger.Warn("Diagnostics","Could not open the log directory",ex);
-                Refresh();
-            }
-        });
-        var verbose = DialogUi.Check(p, UiText.T("记录详细调试日志（排查问题时开启）"), c.Settings.VerboseDiagnostics);
-        verbose.Margin = new(0,12,0,4);
+        Refresh();
+        var sources=DialogUi.Choice(mediaCard,UiText.T("可用媒体来源（只在明确选择时切换）"),c.Source.SessionIds.ToArray(),c.Source.SelectedId ?? "");
+        var mediaActions = DialogUi.ActionRow(mediaCard);
+        DialogUi.ActionButton(mediaActions,UiText.T("使用所选来源"),async()=>{if(sources.SelectedItem is string id){c.Settings.PreferredSession=id;c.SaveSettings();await c.Source.SelectAsync(id);Refresh();}});
+        DialogUi.ActionButton(mediaActions,UiText.T("重新连接"),async()=>{await c.ReconnectAsync();Refresh();});
+        DialogUi.ActionButton(mediaActions,UiText.T("刷新诊断"),Refresh);
+
+        var logCard = DialogUi.Card(p, UiText.T("日志与排障"));
+        var verbose = DialogUi.Check(logCard, UiText.T("记录详细调试日志（排查问题时开启）"), c.Settings.VerboseDiagnostics);
+        verbose.Margin = new(0,0,0,4);
         void SetVerbose(bool enabled)
         {
             c.SetVerboseDiagnostics(enabled);
@@ -246,10 +311,11 @@ public sealed class DiagnosticsWindow : Window
         }
         verbose.Checked += (_, _) => SetVerbose(true);
         verbose.Unchecked += (_, _) => SetVerbose(false);
-        p.Children.Add(logStatus);
+        logCard.Children.Add(logStatus);
 
         var copyStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        DialogUi.Button(p, UiText.T("复制诊断摘要"), () =>
+        var logActions = DialogUi.ActionRow(logCard);
+        DialogUi.ActionButton(logActions, UiText.T("复制诊断摘要"), () =>
         {
             var snapshot = c.Snapshot;
             var fields = new Dictionary<string,string?>
@@ -279,11 +345,27 @@ public sealed class DiagnosticsWindow : Window
             }
             copyStatus.Visibility = Visibility.Visible;
         });
-        p.Children.Add(copyStatus);
-        var heading = new TextBlock { Text = UiText.T("最近错误与告警"), Margin = new(0,16,0,4) };
+        DialogUi.ActionButton(logActions,UiText.T("打开日志目录"),()=>
+        {
+            try
+            {
+                var directory = Directory.CreateDirectory(store.Logger.LogDirectory);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe")
+                    { UseShellExecute = true, ArgumentList = { directory.FullName } })?.Dispose();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                store.Logger.Warn("Diagnostics","Could not open the log directory",ex);
+                Refresh();
+            }
+        });
+        DialogUi.ActionButton(logActions,UiText.T("打开本地数据目录"),()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",store.Root){UseShellExecute=true}));
+        logCard.Children.Add(copyStatus);
+
+        var issuesCard = DialogUi.Card(p);
+        var heading = DialogUi.AddCardHeading(issuesCard, UiText.T("最近错误与告警"));
         System.Windows.Automation.AutomationProperties.SetLabeledBy(issues, heading);
-        p.Children.Add(heading);
-        p.Children.Add(issues);
+        issuesCard.Children.Add(issues);
     }
 }
 public sealed class LibraryWindow : Window

@@ -1,4 +1,10 @@
 {
+  "运行状态与媒体连接": "Runtime status and media connection",
+  "日志与排障": "Logs and troubleshooting",
+  "绑定目标与搜索": "Target track and search",
+  "候选歌词与预览": "Lyric matches and preview",
+  "文件与编码": "File and encoding",
+  "歌词内容与解析预览": "Lyrics and parsing preview",
   "打开日志目录": "Open log folder",
   "记录详细调试日志（排查问题时开启）": "Record detailed debug logs for troubleshooting",
   "详细日志已开启 · {0}": "Verbose logging on · {0}",
