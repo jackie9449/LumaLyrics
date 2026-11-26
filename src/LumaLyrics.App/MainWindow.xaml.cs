@@ -61,6 +61,7 @@ public partial class MainWindow : Window
         // Timeline text/position must be ready for rendering, rather than waiting
         // behind ordinary input work at Background priority.
         timer=new DispatcherTimer(TimeSpan.FromMilliseconds(33),DispatcherPriority.Render,(_,_)=>Tick(),Dispatcher);
+        SourceInitialized+=(_,_)=>NativeWindow.ApplyFrameChrome(this,settings.UiTheme,ThemeManager.Current.IsDark);
         Loaded+=OnLoaded; Closing+=OnClosing; SizeChanged+=OnSize;
         SystemEvents.PowerModeChanged+=PowerModeChanged; SystemEvents.DisplaySettingsChanged+=DisplayChanged;
         LocationChanged+=(_,_)=> { if(IsLoaded && WindowState==WindowState.Normal) { var p=NativeWindow.Location(this); settings.MainLeft=p.Left; settings.MainTop=p.Top; } };
@@ -168,7 +169,6 @@ public partial class MainWindow : Window
         vm.Status=s is null?UiText.T("等待 Apple Music"):UiText.F($"已连接 · {(s.Status==PlayState.Playing?UiText.T("正在播放"):s.Status==PlayState.Paused?UiText.T("已暂停"):UiText.T("已停止"))}");
         UpdateSeekCapability(s);ValidateSeek(s);
         vm.CanPlay=s is not null && (s.Status==PlayState.Playing?s.CanPause:s.CanPlay); vm.CanNext=s?.CanNext==true;vm.CanPrevious=s?.CanPrevious==true;vm.CanSeek=CanSeek(s);
-        PlayButton.Content=s?.Status==PlayState.Playing?UiText.T("Ⅱ 暂停"):UiText.T("▷ 播放");
         vm.IsPlaying=s?.Status==PlayState.Playing;
         vm.LyricStatus=DisplayLyricsStatus();vm.Duration=s?.Track.DurationMs is >0 and var duration && double.IsFinite(duration)?duration:1;
         overlay.RefreshTranslationToggle();
@@ -234,7 +234,7 @@ public partial class MainWindow : Window
         }
         vm.Quality=s is null?UiText.T("尚无播放时间轴"):p.HasValue?UiText.T("GSMTC · 整秒位置插值 · B 级兼容"):UiText.T("同步受限 · 当前无可信播放位置");
         if(s?.Status==PlayState.Paused) { if(pausedSince==DateTime.MinValue)pausedSince=DateTime.UtcNow; }else pausedSince=DateTime.MinValue;
-        overlay.Opacity=!overlay.AppearanceEditing && settings.FadeOnPause && pausedSince!=DateTime.MinValue && DateTime.UtcNow-pausedSince>TimeSpan.FromSeconds(10)?.25:1;
+        overlay.SetPauseFade(!overlay.AppearanceEditing && settings.FadeOnPause && pausedSince!=DateTime.MinValue && DateTime.UtcNow-pausedSince>TimeSpan.FromSeconds(10));
         int index=displayed?.IsSynced==true && p.HasValue?displayed.FindIndex(p.Value,coordinator.Binding?.OffsetMs ?? 0,settings.GlobalOffsetMs):-1;
         if(index!=currentIndex)
         {

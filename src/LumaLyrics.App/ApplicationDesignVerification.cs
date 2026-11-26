@@ -26,6 +26,9 @@ public partial class MainWindow
             foreach(var theme in AppThemes.All)
             {
                 SelectUiTheme(theme.Id);await Task.Delay(300);
+                checks[$"design.{theme.Id}.ambientRadialGlows"]=AmbientGlow.Effect is null && AmbientSecondaryGlow.Effect is null &&
+                    AmbientGlow.Fill is RadialGradientBrush && AmbientGlow.Fill==FindResource("AmbientGlowBrush") &&
+                    AmbientSecondaryGlow.Fill is RadialGradientBrush && AmbientSecondaryGlow.Fill==FindResource("AmbientSecondaryGlowBrush");
                 await VerifyNavigationVisualsAsync(directory,checks,theme.Id);
                 var primary=new Button{Content="播放音乐",Margin=new(0,0,10,0)};primary.SetResourceReference(StyleProperty,"PrimaryButton");
                 var secondary=new Button{Content="加入播放列表",Margin=new(0)};
@@ -50,6 +53,13 @@ public partial class MainWindow
                 try
                 {
                     checks[$"design.{theme.Id}.windowAndCardsSharePalette"]=gallery.Background.ToString()==FindResource("WindowBrush").ToString() && primary.Template==FindResource("AppActionTemplate");
+                    if(theme.Id=="bauhaus")
+                    {
+                        var icon=PlaybackControls.Children.OfType<Button>().First(b=>b.Style==FindResource("IconButton"));
+                        checks["design.bauhaus.iconSuppressesPlate"]=icon.Template==primary.Template &&
+                            icon.Template.FindName("PlateSurface",icon) is Border{Visibility:Visibility.Collapsed} &&
+                            primary.Template.FindName("PlateSurface",primary) is Border{Visibility:Visibility.Visible};
+                    }
                     AppMotion.PreviewFeedback(primary,false);await Task.Delay(230);var hitBounds=primary.TransformToAncestor(gallery).TransformBounds(new Rect(0,0,primary.ActualWidth,primary.ActualHeight));AppMotion.PreviewFeedback(primary,true);await Task.Delay(55);
                     checks[$"motion.{theme.Id}.hoverInterpolates"]=!AppMotion.Allowed || AppMotion.GetHover(primary) is >0 and <1;
                     await Task.Delay(210);checks[$"motion.{theme.Id}.hoverReachesTarget"]=Math.Abs(AppMotion.GetHover(primary)-1)<.001;

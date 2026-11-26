@@ -2,6 +2,15 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-11-26 · 第一批 UI 收口、DWM 窗口框架与暂停淡出过渡
+
+- 修复「构成」主题透明图标按钮（窗口控制、上下曲及底部「重置」）残留偏移底板与底线的问题，统一为 `AppActionTemplate` 上的 `ThemeIdentity.SuppressChrome` 触发器。
+- 将主窗口背景两个大半径 `BlurEffect` 光晕替换为保持 RGB 纯色的 `RadialGradientBrush`（`AmbientGlowBrush` / `AmbientSecondaryGlowBrush`），并扩展 `ThemeManager.ReplaceBrush` 支持封面切换时的径向渐变色平滑过渡与时钟释放。
+- 在 Windows 11 上通过 `NativeWindow.ApplyFrameChrome` 同步设置无边框主窗口与工具窗体的深色模式、按主题区分的 DWM 圆角偏好，并隐藏系统默认外描边以保留主题 1px 边框。
+- 统一主播放页「播放/暂停」、音乐库底栏及专辑/曲目卡片播放按钮为 `Segoe MDL2 Assets` 矢量图标，同步更新对应 UI 验证定位断言。
+- 为悬浮歌词暂停 10 秒淡出补充 `OverlayWindow.SetPauseFade` 渐隐/恢复动画与动画时钟清理，并与 `DesktopGlassHost` 原生玻璃底板透明度实时同步；编辑外观或退出时清理时钟避免阻塞不透明度恢复。
+- `scripts/build.ps1` 的 Release 构建为 0 警告、0 错误；`scripts/test.ps1` 通过 Core 311/311、Infrastructure 757/757（共 1,068/1,068）。隔离数据目录专项验证通过：`--verify-control-rendering` 328/328、`--verify-library-browser` 108/108、`--verify-localization` 143/143、`--verify-overlay-motion` 16/16（含暂停淡出、恢复、减少动画与玻璃同步）、`--verify-overlay-transport` 101/101、`--verify-playback-queue` 53/53、`--verify-theme-collection` 43/43；`--verify-application-design` 共 406 项检查中 351 项通过（含全部 6 主题径向光晕与构成主题底板抑制检查），其余 55 项为既有固定延迟 `AppMotion` 动画/焦点时序采样未通过（与 0.18.0/1.0.0 历史基线一致）。实机窗口原生圆角/阴影外观及真实桌面切歌帧率仍需人工观察确认。
+
 ## 2026-11-26 · 第二批中文录音匹配与 Apple 地区目录
 
 - 中文曲名或专辑配拉丁字母艺人署名时，先搜索美国目录，再按台湾、香港、日本的顺序核对整张专辑。时长相符的网易云音乐中文专辑或艺人线索也可触发这条路线。本地假名和带长音标记的罗马字仍优先使用日本目录。中文路线的 Apple 请求总时限为 45 秒，日文路线为 25 秒。

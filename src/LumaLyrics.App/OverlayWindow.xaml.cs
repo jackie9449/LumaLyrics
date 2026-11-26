@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using System.Windows.Interop;
@@ -17,6 +18,8 @@ public partial class OverlayWindow : Window
     bool darkAdaptiveText;
     readonly DispatcherTimer contrastTimer=new(){Interval=TimeSpan.FromMilliseconds(400)};
     bool appearanceEditing,visibleBeforeEditing,visibilityPreferenceBeforeEditing;
+    bool pauseFaded;
+    int opacityVersion;
     bool interactiveMove,closed,transportBusy,keyboardControls;
     bool syncingTranslationToggle=true;
     HwndSource? nativeSource;
@@ -62,7 +65,7 @@ public partial class OverlayWindow : Window
         SizeChanged+=(_,_)=> { if(placed) {settings.OverlayWidth=ActualWidth;RoundRegion();}QueueGeometryRefresh();backdrop.Refresh();};
         DpiChanged+=(_,_)=>Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{if(closed)return;EnsureVisibleBounds();RoundRegion();backdrop.Refresh();}));
         contrastTimer.Tick+=(_,_)=>UpdateAdaptiveText();
-        Closed+=(_,_)=>{closed=true;geometryRefresh?.Abort();nativeSource?.RemoveHook(MoveHook);nativeSource=null;HideHoverControls();contrastTimer.Stop();backdrop.Dispose();};
+        Closed+=(_,_)=>{closed=true;ClearPauseFadeClock();geometryRefresh?.Abort();nativeSource?.RemoveHook(MoveHook);nativeSource=null;HideHoverControls();contrastTimer.Stop();backdrop.Dispose();};
     }
     nint MoveHook(nint handle,int message,nint w,nint l,ref bool handled)
     {
@@ -136,15 +139,47 @@ public partial class OverlayWindow : Window
         darkAdaptiveText=next;LyricSurface.Apply(OverlayContrast.Paint(a,next),settings.ReduceMotion);
     }
     internal void PreviewAppearance(OverlayAppearance? appearance){previewAppearance=appearance;ApplyStyle();}
+    void ClearPauseFadeClock()
+    {
+        opacityVersion++;
+        BeginAnimation(OpacityProperty,null);
+    }
+    internal void SetPauseFade(bool faded)
+    {
+        if(closed)return;
+        bool shouldFade=faded && !appearanceEditing;
+        double target=shouldFade ? 0.25 : 1;
+        bool animating=DependencyPropertyHelper.GetValueSource(this,OpacityProperty).IsAnimated;
+        if(pauseFaded==shouldFade && !animating && Math.Abs(Opacity-target)<.001)return;
+        bool animate=IsVisible && !settings.ReduceMotion && SystemParameters.ClientAreaAnimation && CurrentAppearance.Animations;
+        if(pauseFaded==shouldFade && animating && animate)return;
+        pauseFaded=shouldFade;
+        if(!animate){ClearPauseFadeClock();Opacity=target;return;}
+
+        double from=Opacity;
+        int version=++opacityVersion;
+        var fade=new DoubleAnimation(from,target,TimeSpan.FromMilliseconds(shouldFade?360:180)){
+            EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+        };
+        fade.Completed+=(_,_)=>{if(opacityVersion==version)BeginAnimation(OpacityProperty,null);};
+        var clock=fade.CreateClock();
+        ApplyAnimationClock(OpacityProperty,clock);
+        // Start at the visible opacity before the new base value can reach the glass host.
+        clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero,TimeSeekOrigin.BeginTime);
+        Opacity=target;
+    }
     internal void BeginAppearanceEditing()
     {
         if(appearanceEditing)return;
-        visibleBeforeEditing=IsVisible;visibilityPreferenceBeforeEditing=settings.OverlayVisible;opacityBeforeEditing=Opacity;appearanceEditing=true;Opacity=1;
+        ClearPauseFadeClock();
+        visibleBeforeEditing=IsVisible;visibilityPreferenceBeforeEditing=settings.OverlayVisible;opacityBeforeEditing=Opacity;
+        appearanceEditing=true;pauseFaded=false;Opacity=1;
         if(!IsVisible)Show();HideHoverControls();ResizeMode=ResizeMode.CanResizeWithGrip;ApplyInstrumentalState();
     }
     internal void EndAppearanceEditing()
     {
-        if(!appearanceEditing)return;appearanceEditing=false;previewAppearance=null;Opacity=opacityBeforeEditing;
+        if(!appearanceEditing)return;
+        ClearPauseFadeClock();appearanceEditing=false;previewAppearance=null;Opacity=opacityBeforeEditing;pauseFaded=Math.Abs(Opacity-.25)<.001;
         ResizeMode=IsLocked?ResizeMode.NoResize:ResizeMode.CanResizeWithGrip;ApplyStyle();
         bool visible=settings.OverlayVisible==visibilityPreferenceBeforeEditing?visibleBeforeEditing:settings.OverlayVisible;
         if(!visible)Hide();

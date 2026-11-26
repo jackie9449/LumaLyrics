@@ -5,8 +5,8 @@
   <Grid>
    <local:ThemeBackdrop/>
    <Grid IsHitTestVisible="False" ClipToBounds="True" Opacity="{DynamicResource AmbientOpacity}">
-    <Ellipse Width="680" Height="680" Fill="{DynamicResource GlowBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-340,-170,0"><Ellipse.Effect><BlurEffect Radius="100"/></Ellipse.Effect></Ellipse>
-    <Ellipse Width="400" Height="480" Fill="{DynamicResource SecondaryGlowBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="-180,0,0,-200"><Ellipse.Effect><BlurEffect Radius="90"/></Ellipse.Effect></Ellipse>
+    <Ellipse x:Name="AmbientGlow" Width="840" Height="840" Fill="{DynamicResource AmbientGlowBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-420,-240,0"/>
+    <Ellipse x:Name="AmbientSecondaryGlow" Width="560" Height="640" Fill="{DynamicResource AmbientSecondaryGlowBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="-240,0,0,-260"/>
    </Grid>
    <Grid>
     <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -68,7 +68,12 @@
         <local:SeekSlider Style="{StaticResource {x:Type Slider}}" Grid.Row="3" x:Name="SeekSlider" SmallChange="5000" LargeChange="10000" Minimum="0" Maximum="{Binding Duration}" Value="{Binding Position,Mode=OneWay}" IsEnabled="{Binding CanSeek}" ToolTip="{Binding Time}" AutomationProperties.Name="{local:Loc Text='播放进度'}" EditStarted="SeekStarted" EditCommitted="SeekCommitted" EditCancelled="SeekCancelled"/>
         <StackPanel x:Name="PlaybackControls" Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,12">
          <Button Content="&#xE892;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IconButton}" ToolTip="{local:Loc Text='上一首'}" AutomationProperties.Name="{local:Loc Text='上一首'}" IsEnabled="{Binding CanPrevious}" Click="PreviousClicked" Margin="0,0,12,0"/>
-         <Button x:Name="PlayButton" Content="{local:Loc Text='▷ 播放'}" MinWidth="100" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanPlay}" Click="PlayClicked" Margin="0" ToolTip="{local:Loc Text='播放 / 暂停（空格）'}"/>
+         <Button x:Name="PlayButton" MinWidth="100" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanPlay}" Click="PlayClicked" Margin="0" ToolTip="{local:Loc Text='播放 / 暂停（空格）'}" AutomationProperties.Name="{Binding PlayLabel}">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+           <TextBlock Text="{Binding PlayGlyph}" FontFamily="Segoe MDL2 Assets" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center"/>
+           <TextBlock Text="{Binding PlayLabel}" VerticalAlignment="Center"/>
+          </StackPanel>
+         </Button>
          <Button Content="&#xE893;" FontFamily="Segoe MDL2 Assets" Style="{StaticResource IconButton}" ToolTip="{local:Loc Text='下一首'}" AutomationProperties.Name="{local:Loc Text='下一首'}" IsEnabled="{Binding CanNext}" Click="NextClicked" Margin="12,0,0,0"/>
         </StackPanel>
         <TextBlock x:Name="ConnectionStatus" Grid.Row="5" Text="{Binding Status}" FontSize="11" Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis"/>
@@ -100,7 +105,7 @@
       </Grid>
       <Grid x:Name="PlaybackFooter" MaxWidth="2080" Grid.Row="2" Margin="0,18,0,0"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
        <Grid x:Name="FooterActions"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel x:Name="OffsetActions" Orientation="Horizontal"><Button Content="−  0.1s" ToolTip="{local:Loc Text='歌词提前 0.1 秒'}" AutomationProperties.Name="{local:Loc Text='歌词提前 0.1 秒'}" Click="EarlierClicked" Padding="12,7" FontSize="11"/><Button Content="＋  0.1s" ToolTip="{local:Loc Text='歌词延后 0.1 秒'}" AutomationProperties.Name="{local:Loc Text='歌词延后 0.1 秒'}" Click="LaterClicked" Padding="12,7" FontSize="11"/><Button Content="{local:Loc Text='重置'}" Click="ResetOffsetClicked" Padding="10,7" FontSize="11" Background="Transparent" BorderThickness="0"/></StackPanel>
+        <StackPanel x:Name="OffsetActions" Orientation="Horizontal"><Button Content="−  0.1s" ToolTip="{local:Loc Text='歌词提前 0.1 秒'}" AutomationProperties.Name="{local:Loc Text='歌词提前 0.1 秒'}" Click="EarlierClicked" Padding="12,7" FontSize="11"/><Button Content="＋  0.1s" ToolTip="{local:Loc Text='歌词延后 0.1 秒'}" AutomationProperties.Name="{local:Loc Text='歌词延后 0.1 秒'}" Click="LaterClicked" Padding="12,7" FontSize="11"/><Button Content="{local:Loc Text='重置'}" Click="ResetOffsetClicked" Padding="10,7" FontSize="11" Background="Transparent" BorderThickness="0" local:ThemeIdentity.SuppressChrome="True"/></StackPanel>
         <StackPanel x:Name="PlaybackActions" Grid.Column="2" Orientation="Horizontal"><Button Content="{local:Loc Text='更换歌词'}" Click="CandidatesClicked" Padding="12,7" FontSize="11"/><Button Content="{local:Loc Text='导入'}" Click="ImportClicked" Padding="12,7" FontSize="11"/><Button Content="{local:Loc Text='重新搜索'}" Click="RetryClicked" Padding="12,7" FontSize="11"/><ToggleButton x:Name="PlaybackQueueToggle" Style="{StaticResource QueueVisibilityToggle}" Checked="PlaybackQueueToggled" Unchecked="PlaybackQueueToggled" AutomationProperties.Name="{local:Loc Text='显示播放列表'}" ToolTip="{local:Loc Text='显示或隐藏播放列表'}"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8F1;" FontFamily="Segoe MDL2 Assets" Margin="0,0,7,0" VerticalAlignment="Center"/><TextBlock Text="{local:Loc Text='播放列表'}"/></StackPanel></ToggleButton><ToggleButton x:Name="MainChineseTranslationToggle" Content="{local:Loc Text='中文译文'}" Style="{StaticResource QueueVisibilityToggle}" Margin="8,0,0,0" Checked="MainChineseTranslationToggled" Unchecked="MainChineseTranslationToggled" AutomationProperties.Name="{local:Loc Text='中文译文开关'}" ToolTip="{local:Loc Text='显示中文译文'}"/></StackPanel>
         <ContentControl x:Name="ChineseScriptHost" Grid.Column="1" Margin="10,0,10,0" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
        </Grid>

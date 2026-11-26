@@ -13,6 +13,9 @@ internal static class ApplicationWindowFrame
         AppMotion.SetEnabled(window,true);
         window.WindowStyle=WindowStyle.None;
         WindowChrome.SetWindowChrome(window,new WindowChrome{CaptionHeight=44,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),UseAeroCaptionButtons=false});
+        void ApplyFrameChrome()=>NativeWindow.ApplyFrameChrome(window,ThemeManager.Current.Id,ThemeManager.Current.IsDark);
+        if(NativeWindow.Handle(window)!=0)ApplyFrameChrome();
+        else window.SourceInitialized+=(_,_)=>ApplyFrameChrome();
         var shell=new Border{BorderThickness=new Thickness(1)};
         ThemeManager.Bind(shell,Border.BackgroundProperty,"WindowBrush");ThemeManager.Bind(shell,Border.BorderBrushProperty,"BorderBrush");
         var layout=new Grid();layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(44)});layout.RowDefinitions.Add(new RowDefinition());

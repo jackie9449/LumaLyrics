@@ -77,7 +77,7 @@ public partial class MainWindow
             var doubleClick=new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=Control.MouseDoubleClickEvent,Source=insert};browser.SongList.RaiseEvent(doubleClick);
             checks["queue.doubleClickOnInsertDoesNotPlayRow"]=played.Count==0;
             insertionFails=true;Click(RowButton("one","插播"));await browser.ActivePlayback!;insertionFails=false;checks["queue.failedInsertionIsReported"]=browser.StatusText=="原创插播失败示例" && inserted.Count==4;
-            Click(RowButton("two","▷"));await browser.ActivePlayback!;checks["queue.immediatePlayRemainsSeparate"]=played.SequenceEqual(new[]{"two"}) && inserted.Count==4;
+            Click(RowButton("two","\uE768"));await browser.ActivePlayback!;checks["queue.immediatePlayRemainsSeparate"]=played.SequenceEqual(new[]{"two"}) && inserted.Count==4;
             await OpenQueue();mode=4;Click(browser.QueuePanel.RefreshButton);older=browser.ActiveQueueRefresh!;mode=5;Click(browser.QueuePanel.RefreshButton);await Task.WhenAll(older,browser.ActiveQueueRefresh!);
             checks["queue.staleReadCannotOverwriteNewQueue"]=browser.QueuePanel.Snapshot?.Upcoming[0].Track.Title=="最新的队列";
             mode=1;Click(browser.QueuePanel.RefreshButton);await browser.ActiveQueueRefresh!;checks["queue.unavailableIsNotEmptySuccess"]=browser.QueuePanel.Snapshot is {Available:false,IsComplete:false} && browser.QueuePanel.Message=="原创连接失败示例";

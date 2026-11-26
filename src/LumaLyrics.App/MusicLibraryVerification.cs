@@ -77,7 +77,7 @@ public partial class MainWindow
             checks["musicLibrary.managementExactSongWithoutPlayback"]=managedSongs?.Single().PersistentId=="one"&&played.Count==0;
             managedSongs=null;manager.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(this),0,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent});
             checks["musicLibrary.managementEnterDoesNotPlay"]=managedSongs?.Single().PersistentId=="one"&&played.Count==0;
-            Click(Descendants<Button>(row).Single(b=>b.Content?.ToString()=="▷"));await browser.ActivePlayback!;
+            Click(Descendants<Button>(row).Single(b=>b.Content?.ToString()=="\uE768"));await browser.ActivePlayback!;
             checks["musicLibrary.rowPlayUsesSelectedRecording"]=played.SequenceEqual(new[]{"one"}) && browser.StatusText=="已确认 · 微光之间";
             browser.SongList.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(this),0,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent});await browser.ActivePlayback!;
             checks["musicLibrary.enterPlaysSelectedSong"]=played.Count==2;
@@ -93,7 +93,7 @@ public partial class MainWindow
             browser.SortChoice.SelectedIndex=2;UpdateLayout();
             checks["musicLibrary.albumSort"]=browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Select(r=>r.Song.Album).SequenceEqual(browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Select(r=>r.Song.Album).OrderBy(s=>s,StringComparer.CurrentCulture));
             Click(ButtonWith("歌词与译文管理"));checks["musicLibrary.cacheManagementPreserved"]=manageCount==1;
-            vm.CanPlay=vm.CanPrevious=vm.CanNext=true;Click(ButtonWith("‹"));Click(ButtonWith("Ⅱ"));Click(ButtonWith("›"));checks["musicLibrary.transportCallbacks"]=transportCount==3;
+            vm.CanPlay=vm.CanPrevious=vm.CanNext=true;Click(ButtonWith("\uE892"));Click(ButtonWith("\uE769"));Click(ButtonWith("\uE893"));checks["musicLibrary.transportCallbacks"]=transportCount==3;
             foreach(var app in AppThemes.All)
             {
                 SelectUiTheme(app.Id);await Search("浮光");vm.Title=fixture[1].Title;vm.Artist="浮光 · 夜色 · 原创界面示例";await Task.Delay(80);

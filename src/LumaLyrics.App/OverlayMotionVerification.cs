@@ -13,6 +13,8 @@ public partial class MainWindow
     async Task VerifyOverlayMotionAsync(Dictionary<string,object?> checks)
     {
         var original=OverlayAppearance.From(settings);var location=NativeWindow.Location(overlay);bool visible=overlay.IsVisible;
+        var savedLeft=settings.OverlayLeft;var savedTop=settings.OverlayTop;bool hadHandle=NativeWindow.Handle(overlay)!=0;
+        bool reduceMotion=settings.ReduceMotion;double opacity=(double)overlay.GetAnimationBaseValue(OpacityProperty);
         string current=vm.Current,next=vm.Next;var area=SystemParameters.WorkArea;
         var fixture=new Window{WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,Topmost=true,Left=area.Left,Top=area.Top,Width=area.Width,Height=area.Height,Background=Brushes.White,Content=GlassPreviewScene.CreateWallpaper(2)};
         try
@@ -44,11 +46,49 @@ public partial class MainWindow
             checks["overlayMotion.substrateExactlyFollowsForeground"]=foreground.Left==substrate.Left && foreground.Top==substrate.Top && foreground.Right==substrate.Right && foreground.Bottom==substrate.Bottom;
             checks["overlayMotion.keepsRealBlurAndInputTransparency"]=overlay.GlassHostVisible && overlay.GlassHostInputTransparent;
             checks["overlayMotion.preservesDraggedPosition"]=Math.Abs(settings.OverlayLeft!.Value-foreground.Left)<1 && Math.Abs(settings.OverlayTop!.Value-foreground.Top)<1;
+
+            settings.ReduceMotion=true;overlay.SetPauseFade(false);
+            float fullGlass=overlay.GlassHostOpacity;
+            settings.ReduceMotion=false;
+            async Task CheckFade(bool faded)
+            {
+                double from=overlay.Opacity,target=faded ? 0.25 : 1;
+                overlay.SetPauseFade(faded);
+                bool started=overlay.HasAnimatedProperties,interpolated=false,glassFollowed=false;
+                bool startsAtVisibleOpacity=Math.Abs(overlay.Opacity-from)<.001;
+                var elapsed=Stopwatch.StartNew();
+                while(overlay.HasAnimatedProperties && elapsed.Elapsed<TimeSpan.FromSeconds(2))
+                {
+                    double value=overlay.Opacity;
+                    if(value is >.25 and <1)
+                    {
+                        interpolated=true;
+                        glassFollowed|=fullGlass>0 && Math.Abs(overlay.GlassHostOpacity-fullGlass*value)<.001;
+                    }
+                    overlay.SetPauseFade(faded);
+                    await Task.Delay(16);
+                }
+                string key=faded?"overlayMotion.pauseFade":"overlayMotion.resumeFade";
+                checks[key+".interpolates"]=SystemParameters.ClientAreaAnimation?started && startsAtVisibleOpacity && interpolated:!started;
+                checks[key+".releasesClock"]=!overlay.HasAnimatedProperties && Math.Abs(overlay.Opacity-target)<.001;
+                checks[key+".glassTracksOpacity"]=fullGlass>0 && Math.Abs(overlay.GlassHostOpacity-fullGlass*target)<.001 &&
+                    (!SystemParameters.ClientAreaAnimation || glassFollowed);
+            }
+            await CheckFade(true);await CheckFade(false);
+            overlay.SetPauseFade(true);
+            settings.ReduceMotion=true;overlay.SetPauseFade(true);
+            checks["overlayMotion.reducedPauseFadeImmediate"]=!overlay.HasAnimatedProperties && overlay.Opacity==.25 &&
+                fullGlass>0 && Math.Abs(overlay.GlassHostOpacity-fullGlass*.25)<.001;
+            overlay.SetPauseFade(false);
+            checks["overlayMotion.reducedResumeFadeImmediate"]=!overlay.HasAnimatedProperties && overlay.Opacity==1 && overlay.GlassHostOpacity==fullGlass;
         }
         finally
         {
-            MotionMessage(NativeWindow.Handle(overlay),0x232,0,0);original.Apply(settings);vm.Current=current;vm.Next=next;
-            overlay.ApplyStyle();if(!visible)overlay.Hide();fixture.Close();NativeWindow.Place(overlay,location.Left,location.Top);
+            settings.ReduceMotion=true;overlay.SetPauseFade(Math.Abs(opacity-.25)<.001);overlay.Opacity=opacity;
+            settings.ReduceMotion=reduceMotion;MotionMessage(NativeWindow.Handle(overlay),0x232,0,0);original.Apply(settings);vm.Current=current;vm.Next=next;
+            overlay.ApplyStyle();if(!visible)overlay.Hide();fixture.Close();
+            if(hadHandle)NativeWindow.Place(overlay,location.Left,location.Top);else overlay.RestorePlacement(savedLeft,savedTop);
+            settings.OverlayLeft=savedLeft;settings.OverlayTop=savedTop;
         }
     }
 }

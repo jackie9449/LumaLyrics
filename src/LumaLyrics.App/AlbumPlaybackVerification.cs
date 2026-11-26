@@ -13,7 +13,7 @@ public partial class MainWindow
         void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));
         Button AlbumPlay(string title)=>Descendants<Button>(browser.AlbumShelf).Single(b=>b.DataContext is MusicAlbum a && a.Title==title && AutomationProperties.GetName(b).StartsWith("播放专辑 · ",StringComparison.Ordinal));
         Button DetailPlay()=>Descendants<Button>(browser).Single(b=>AutomationProperties.GetName(b)=="播放当前专辑");
-        Button RowPlay()=>Descendants<Button>((ListBoxItem)browser.SongList.ItemContainerGenerator.ContainerFromItem(browser.SongList.SelectedItem)).Single(b=>b.Content?.ToString()=="▷");
+        Button RowPlay()=>Descendants<Button>((ListBoxItem)browser.SongList.ItemContainerGenerator.ContainerFromItem(browser.SongList.SelectedItem)).Single(b=>b.Content?.ToString()=="\uE768");
         void SelectSong(string id){browser.SongList.SelectedItem=browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Single(r=>r.Song.PersistentId==id);browser.SongList.ScrollIntoView(browser.SongList.SelectedItem);UpdateLayout();}
 
         browser.ShowAlbums();await Search("创作集0 工作室0");var whole=browser.AlbumShelf.Albums.Single();

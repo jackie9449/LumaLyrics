@@ -58,7 +58,7 @@ internal sealed class MusicLibraryAlbumView:ListBox
                 var artist=new TextBlock{Text=LocalizedAlbumLabels.Artist(album),FontSize=11,TextTrimming=TextTrimming.CharacterEllipsis,Margin=new(0,5,0,0)};ThemeManager.Bind(artist,TextBlock.ForegroundProperty,"MutedBrush");card.Children.Add(artist);
                 var summary=new TextBlock{Text=UiText.Status(album.Summary),FontSize=10,Margin=new(0,5,0,0)};ThemeManager.Bind(summary,TextBlock.ForegroundProperty,"MutedBrush");card.Children.Add(summary);
                 // Sibling controls keep opening and playing separate for mouse and keyboard.
-                var play=new Button{DataContext=album,Content="▷",Width=38,Height=38,FontSize=18,Padding=new(0),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Margin=new(0,0,16,0),Cursor=Cursors.Hand,ToolTip=UiText.T("播放整张专辑"),IsEnabled=owner.canPlay && album.CanPlay};
+                var play=new Button{DataContext=album,Content="\uE768",FontFamily=new("Segoe MDL2 Assets"),Width=38,Height=38,FontSize=14,Padding=new(2,0,0,0),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Margin=new(0,0,16,0),Cursor=Cursors.Hand,ToolTip=UiText.T("播放整张专辑"),IsEnabled=owner.canPlay && album.CanPlay};
                 AutomationProperties.SetName(play,UiText.T("播放专辑 · ")+LocalizedAlbumLabels.Title(album)+" · "+LocalizedAlbumLabels.Artist(album));play.SetResourceReference(StyleProperty,"AlbumPlayButton");
                 play.Click+=(_,e)=>{e.Handled=true;owner.play(album);};cover.SizeChanged+=(_,_)=>play.Margin=new(0,Math.Max(8,cover.ActualHeight-48),16,0);tile.Children.Add(play);Grid.SetColumn(tile,i);Children.Add(tile);
             }

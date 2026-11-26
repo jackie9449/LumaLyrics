@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Shell;
 
 namespace LumaLyrics.App;
 
@@ -9,6 +10,10 @@ public partial class MainWindow
 {
     void ApplyThemeIdentity()
     {
+        NativeWindow.ApplyFrameChrome(this,settings.UiTheme,ThemeManager.Current.IsDark);
+        foreach(Window window in System.Windows.Application.Current.Windows)
+            if(window!=this && WindowChrome.GetWindowChrome(window) is not null)
+                NativeWindow.ApplyFrameChrome(window,settings.UiTheme,ThemeManager.Current.IsDark);
         var d=ThemeDesign.For(settings.UiTheme);
         NavigationColumn.Width=new(d.RailWidth);
         NavigationShell.CornerRadius=d.Id switch{"frost"=>new(24),"material"=>new(32),_=>new(0)};

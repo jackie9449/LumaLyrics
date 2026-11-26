@@ -14,6 +14,17 @@ internal static class ThemeManager
         var brush = new LinearGradientBrush(ColorOf(start), ColorOf(end), new Point(0, 0), new Point(1, 1));
         brush.Freeze(); return brush;
     }
+    static Brush AmbientGlow(string value)
+    {
+        var color=ColorOf(value);
+        var brush=new RadialGradientBrush{Center=new(.5,.5),GradientOrigin=new(.5,.5),RadiusX=.5,RadiusY=.5};
+        Color AtAlpha(byte alpha)=>Color.FromArgb(alpha,color.R,color.G,color.B);
+        brush.GradientStops.Add(new(AtAlpha(255),0));
+        brush.GradientStops.Add(new(AtAlpha(160),.34));
+        brush.GradientStops.Add(new(AtAlpha(48),.68));
+        brush.GradientStops.Add(new(AtAlpha(0),1));
+        brush.Freeze();return brush;
+    }
     static Brush Sheen(string accent)
     {
         var brush=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,1)};
@@ -31,7 +42,7 @@ internal static class ThemeManager
         // Give the main view an explicit palette scope while sharing the exact application
         // brushes with owned settings/dialogs, including their in-progress cover animations.
         if(applicationScope is not null)
-            foreach(string key in new[]{"TextBrush","MutedBrush","AccentBrush","AccentTextBrush","AccentSoftBrush","RaisedBrush","ControlBrush","HoverBrush","BorderBrush","GlowBrush","SecondaryGlowBrush","ScrollThumbBrush","WindowBrush","PanelBrush","ArtworkBrush","SheenBrush","PanelRadius","SurfaceSheenOpacity","AmbientOpacity","ControlRadius","InputRadius","ItemRadius","CardRadius","InputBrush","RailBrush","PressedBrush","PrimaryFeedbackBrush","SwitchKnobBrush"})
+            foreach(string key in new[]{"TextBrush","MutedBrush","AccentBrush","AccentTextBrush","AccentSoftBrush","RaisedBrush","ControlBrush","HoverBrush","BorderBrush","GlowBrush","SecondaryGlowBrush","AmbientGlowBrush","AmbientSecondaryGlowBrush","ScrollThumbBrush","WindowBrush","PanelBrush","ArtworkBrush","SheenBrush","PanelRadius","SurfaceSheenOpacity","AmbientOpacity","ControlRadius","InputRadius","ItemRadius","CardRadius","InputBrush","RailBrush","PressedBrush","PrimaryFeedbackBrush","SwitchKnobBrush"})
                 applicationScope[key]=System.Windows.Application.Current.Resources[key];
     }
 
@@ -44,6 +55,8 @@ internal static class ThemeManager
             ("BorderBrush",t.Border), ("GlowBrush",t.Glow), ("SecondaryGlowBrush",t.GlowSecondary),
             ("ScrollThumbBrush",t.Id=="material"?"#A79AB9":t.IsDark?t.Muted:t.Accent) })
             ReplaceBrush(resources,key,Solid(color),animate && key is not ("TextBrush" or "MutedBrush" or "AccentBrush" or "AccentTextBrush" or "ScrollThumbBrush"));
+        ReplaceBrush(resources,"AmbientGlowBrush",AmbientGlow(t.Glow),animate);
+        ReplaceBrush(resources,"AmbientSecondaryGlowBrush",AmbientGlow(t.GlowSecondary),animate);
         ReplaceBrush(resources,"WindowBrush",t.Id is "liquid" or "frost"?Gradient(t.WindowStart,t.WindowEnd):Solid(t.WindowStart),animate);
         ReplaceBrush(resources,"PanelBrush",t.Id=="liquid"?Gradient(t.Panel,t.PanelEnd):Solid(t.Panel),animate);
         ReplaceBrush(resources,"ArtworkBrush",t.Id=="material"?Solid(t.AccentSoft):Gradient(t.Glow,t.WindowEnd),animate);
@@ -118,7 +131,7 @@ internal static class ThemeManager
             }
             if(previous is SolidColorBrush before && target is SolidColorBrush after)
                 Transition(after,SolidColorBrush.ColorProperty,before.Color,after.Color);
-            else if(previous is LinearGradientBrush oldGradient && target is LinearGradientBrush newGradient)
+            else if(previous is GradientBrush oldGradient && target is GradientBrush newGradient)
                 for(int i=0;i<Math.Min(oldGradient.GradientStops.Count,newGradient.GradientStops.Count);i++)
                     Transition(newGradient.GradientStops[i],GradientStop.ColorProperty,oldGradient.GradientStops[i].Color,newGradient.GradientStops[i].Color);
         }

@@ -7,6 +7,8 @@ namespace LumaLyrics.App;
 internal static class NativeWindow
 {
     const int GwlExStyle = -20;
+    const int DwmwaUseImmersiveDarkMode=20,DwmwaWindowCornerPreference=33,DwmwaBorderColor=34;
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(nint hwnd,int attribute,in int value,int size);
     [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern nint GetWindowLongPtr(nint h,int i);
     [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] static extern nint SetWindowLongPtr(nint h,int i,nint v);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint h,nint after,int x,int y,int w,int height,uint flags);
@@ -16,6 +18,23 @@ internal static class NativeWindow
     [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint h,int id);
     [StructLayout(LayoutKind.Sequential)] internal struct RectNative { public int Left,Top,Right,Bottom; }
     public static nint Handle(Window w) => new WindowInteropHelper(w).Handle;
+    internal static void ApplyFrameChrome(Window w,string themeId,bool isDark)
+    {
+        if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))return;
+        var handle=Handle(w);if(handle==0)return;
+        int darkMode=isDark?1:0;
+        int corners=themeId switch
+        {
+            "liquid" or "frost" or "material"=>2,
+            "studio" or "bauhaus"=>3,
+            "paper"=>1,
+            _=>2
+        };
+        const int noBorderColor=unchecked((int)0xFFFFFFFE);
+        DwmSetWindowAttribute(handle,DwmwaUseImmersiveDarkMode,darkMode,sizeof(int));
+        DwmSetWindowAttribute(handle,DwmwaWindowCornerPreference,corners,sizeof(int));
+        DwmSetWindowAttribute(handle,DwmwaBorderColor,noBorderColor,sizeof(int));
+    }
     public static bool IsClickThrough(Window w)=>(GetWindowLongPtr(Handle(w),GwlExStyle)&0x20)!=0;
     public static void NoActivate(Window w) { var h=Handle(w); SetWindowLongPtr(h,GwlExStyle,GetWindowLongPtr(h,GwlExStyle) | 0x08000000 | 0x80); }
     public static void ClickThrough(Window w,bool enabled)
