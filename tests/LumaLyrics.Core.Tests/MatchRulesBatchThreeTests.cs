@@ -118,7 +118,7 @@ public sealed class MatchRulesBatchThreeTests
     [InlineData("1995 Original Example City Cast", CastAlbum, 180000d, false)]
     [InlineData("Original 1995 Example City Cast", CastAlbum, 180000d, false)]
     [InlineData("1994 Original Other City Cast", CastAlbum, 180000d, false)]
-    [InlineData("Various Artists", CastAlbum, 180000d, false)]
+    [InlineData("Own unrelated performer", CastAlbum, 180000d, false)]
     [InlineData("1994 Original Example City Cast", "Highlights from " + CastAlbum, 180000d, false)]
     [InlineData("1994 Original Example City Cast", "", 180000d, false)]
     [InlineData("1994 Original Example City Cast", CastAlbum, 182001d, false)]

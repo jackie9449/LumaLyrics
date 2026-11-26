@@ -72,7 +72,7 @@ Windows x64，SDK 10.0.402。scripts/common.ps1 优先使用仓库内 .tools/dot
 独立数据目录的 UI 验证（不会启动媒体连接和网络预缓存）：
 
 ```powershell
-$themeCheck = Join-Path $env:LOCALAPPDATA ("LumaLyrics-Checks/" + [guid]::NewGuid())
+$themeCheck = Join-Path $env:LOCALAPPDATA ("LumaLyrics-Verification/" + [guid]::NewGuid())
 ./.tools/dotnet/dotnet.exe exec ./src/LumaLyrics.App/bin/Release/net10.0-windows10.0.19041.0/LumaLyrics.dll --data-dir "$themeCheck/data" --verify-ui "$themeCheck/report" --verify-theme-collection --exit-after-capture
 ```
 

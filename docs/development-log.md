@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-11-27 · 歌词获取界面验证稳定性与便携预览包
+
+- 歌词获取界面验证在全选前等待九条测试歌曲加载，提交后等待后台准备结束和六条预期结果出现在列表中。保留全部断言。卡司负例改用虚构署名，开发记录与两处验证示例去掉了本地副本目录标记。
+- `scripts/build.ps1` 的 Release 构建为 0 警告、0 错误。`scripts/test.ps1` 通过 Core 416/416、Infrastructure 817/817，合计 1,233/1,233，0 失败、0 跳过。
+- 使用全新隔离数据目录并在捕获后退出。`--verify-lyric-acquisition` 两次均为 66/66，`--verify-batch-lyrics` 为 16/16，`--verify-translations` 为 145/145，`--verify-diagnostics` 为 78/78，`--verify-runtime-performance` 为 61/61。
+- 便携预览包通过 `Distribution privacy check passed`、ZIP 条目 CRC 和 `.sha256` 校验。包内 367 份文档与仓库文件逐字节一致，私有副本目录引用和数据库条目均为 0。个人数据库的 SHA-256 和 UTC 修改时间均保持不变。
+
 ## 2026-11-27 · 第三轮歌词覆盖改进（策略 13）
 
 - 用既有 Release Probe 只读抽检了 12 条未完成录音。三个按元数据命名的筛选词在失败原因字段中未命中，改用隔离副本按元数据分组取样。结果确认了同专辑现场曲名的重复标注。卡司、舞台与部分署名样本缺少足够的录音佐证，沿用原有署名核对门槛。原始报告仅保存在仓库外。
@@ -9,7 +16,7 @@
 - 原版卡司年份支持放在 Original 前后，继续核对地点、明确冲突年份和完整发行版。紧凑的伴奏和卡拉 OK 标注参与录音核对，存在此类标注的曲目拒绝有冲突的人声歌词。合成升级用例验证策略 12 的失败记录只重新排队一次，手动原词保留。
 - 初轮歌词获取界面检查有一项在列表刷新前读到了旧状态，随后一次复测也读到了尚未更新的静态筛选结果。验证程序现在限时等待实际列表达到预期状态，再核对已确认动态歌词、已清除旧原因和只保留手动静态歌词的筛选结果。
 - Release 构建 0 警告、0 错误。单元测试 Core 416/416、Infrastructure 817/817，合计 1,233/1,233，0 失败、0 跳过。最终四项合成隔离 UI 检查全部通过：`lyric-acquisition` 66/66、`batch-lyrics` 16/16、`translations` 145/145、`diagnostics` 78/78。隔离歌词库 `user_version = 5`，`NormalizeTrackKey` 与 HEAD 一致，`git diff --check` 通过。
-- 在隔离个人库副本 `lyrics-iter-3` 中，对全部 3,109 首唯一录音运行 `--prefetch --retry --drain`，直至 `Pending = 0`、`Errors = 0`。`TimedBound` 由 1,441 增至 1,445，实际新增 5 首 LRCLIB 动态原词，同时策略 13 的卡拉 OK 和伴奏护栏自动清除 1 首伴奏录音此前误配的人声歌词，将其正确改为纯音乐绑定。`Instrumental` 由 526 增至 534（+8，其中 LRCLIB 6 首、网易云 2 首）。`Manual` 保持 24，`StaticBound` 由 69 增至 73（+4），`UnboundMissing` 保持 580，`UnboundIncomplete` 由 469 降至 453（−16），`UnboundError` 保持 0。
+- 在独立隔离副本中，对全部 3,109 首唯一录音运行 `--prefetch --retry --drain`，直至 `Pending = 0`、`Errors = 0`。`TimedBound` 由 1,441 增至 1,445，实际新增 5 首 LRCLIB 动态原词，同时策略 13 的卡拉 OK 和伴奏护栏自动清除 1 首伴奏录音此前误配的人声歌词，将其正确改为纯音乐绑定。`Instrumental` 由 526 增至 534（+8，其中 LRCLIB 6 首、网易云 2 首）。`Manual` 保持 24，`StaticBound` 由 69 增至 73（+4），`UnboundMissing` 保持 580，`UnboundIncomplete` 由 469 降至 453（−16），`UnboundError` 保持 0。
 - 新增命中的 13/13 条绑定均已人工核对本地与来源元数据、时长差及起止行，发现 0 条误匹配。
 
 ## 2026-11-27 · 第二轮歌词覆盖改进（策略 12）
@@ -18,7 +25,7 @@
 - Apple 美区有多个候选时，用唯一的原专辑名选定发行，再核对日本等本地化目录的发行 ID、艺人 ID、曲目 ID、碟号、曲序、时长和版本。网易云发行日期容差扩大至 7 天，保留逐曲核对和原证据格式。
 - 网易云没有可用原词时，可用 Apple 核对过的本地化曲目补查 LRCLIB。保存录音证据后，资料库可离线复核。合成测试验证了专辑、歌手、曲名或时长被修改时的拒绝行为。
 - Release 构建 0 警告、0 错误。单元测试通过 Core 361/361、Infrastructure 812/812，0 跳过。四项隔离 UI 验证通过 `lyric-acquisition` 66/66、`batch-lyrics` 16/16、`translations` 145/145、`diagnostics` 78/78。隔离数据库实测 `user_version = 5`、匹配策略 12。`git diff --check` 通过，`NormalizeTrackKey` 与 HEAD 一致。
-- 在隔离个人库副本 `lyrics-iter-2` 中，对全部 3,109 首唯一录音运行 `--prefetch --retry --drain`，直至 `Pending = 0`、`Errors = 0`。`TimedBound` 由 1,430 增至 1,441（+11，其中 LRCLIB 7 首、网易云 4 首），`Instrumental` 由 504 增至 526（+22，其中 LRCLIB 15 首、网易云 7 首），`Manual` 保持 24，`StaticBound` 由 68 增至 69（+1），`UnboundMissing` 由 590 降至 580（−10），`UnboundIncomplete` 由 490 降至 469（−21），`UnboundError` 由 3 降至 0（−3）。
+- 在独立隔离副本中，对全部 3,109 首唯一录音运行 `--prefetch --retry --drain`，直至 `Pending = 0`、`Errors = 0`。`TimedBound` 由 1,430 增至 1,441（+11，其中 LRCLIB 7 首、网易云 4 首），`Instrumental` 由 504 增至 526（+22，其中 LRCLIB 15 首、网易云 7 首），`Manual` 保持 24，`StaticBound` 由 68 增至 69（+1），`UnboundMissing` 由 590 降至 580（−10），`UnboundIncomplete` 由 490 降至 469（−21），`UnboundError` 由 3 降至 0（−3）。
 - 新增命中的全部 33/33 首录音均完成本地与来源元数据、时长差及歌词起止行核对，发现 0 首误匹配。
 
 ## 2026-11-26 · 第一轮歌词覆盖改进（策略 11）

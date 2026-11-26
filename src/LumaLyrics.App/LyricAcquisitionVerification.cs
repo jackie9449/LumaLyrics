@@ -44,14 +44,28 @@ public partial class MainWindow
                 :track==tracks[6]?[partial]:track==tracks[7]?[otherEdition]:track==tracks[8]?[collective]:[]));
             coordinator.WorkspaceChineseProvider=new WorkspaceChineseFixture((_,_)=>Task.FromResult<IReadOnlyList<TranslationCandidate>>([]));
             preferences=new(coordinator,id=>SelectUiTheme(id,false)){Owner=this,Width=1220,Height=900};preferences.Show();preferences.SelectLibrarySongs();
-            var panel=preferences.Library.Songs;await panel.Reload(true);await Task.Delay(180);
+            var panel=preferences.Library.Songs;
+            await panel.Reload(true);
+            if(!await WaitForPreparedRowsAsync(()=>panel.SongList.Items.Count==tracks.Length))
+                throw new InvalidOperationException("The acquisition fixture rows did not load.");
             foreach(var item in panel.SongList.Items)panel.SongList.SelectedItems.Add(item);
             panel.PreferExisting.IsChecked=false;
             Descendants<Button>(panel).Single(b=>b.Content?.ToString()==UiText.T("准备所选原词与译文")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            var until=DateTime.UtcNow.AddSeconds(15);while(coordinator.WorkspaceBusy&&DateTime.UtcNow<until)await Task.Delay(40);
-            await panel.Reload(true);await Task.Delay(150);
+            string otherEditionReason=MatchRules.Score(tracks[7],otherEdition).Reason;
+            bool prepared=await WaitForPreparedRowsAsync(()=>
+            {
+                var current=panel.SongList.Items.Cast<LibraryManagedSong>().ToArray();
+                return current.Length==tracks.Length
+                    && current.Any(r=>r.Track==tracks[1] && r.Status.Reason=="尾段较长且来源缺少全文对照，需手动确认")
+                    && current.Any(r=>r.Track==tracks[2] && r.Status.Reason=="来源未返回歌词候选")
+                    && current.Any(r=>r.Track==tracks[4] && r.Status is {Original:LibraryOriginalState.Static,Chinese:LibraryChineseState.BlockedOriginal}
+                        && r.Status.Reason?.Contains("Own unavailable source")==true)
+                    && current.Any(r=>r.Track==tracks[6] && r.Status.Original==LibraryOriginalState.Ready)
+                    && current.Any(r=>r.Track==tracks[7] && r.Status.Reason==otherEditionReason)
+                    && current.Any(r=>r.Track==tracks[8] && r.Status is {Original:LibraryOriginalState.Ready,Reason:null});
+            });
             var rows=panel.SongList.Items.Cast<LibraryManagedSong>().ToArray();
-            checks["acquisition.actualPrepareCompletes"]=!coordinator.WorkspaceBusy&&rows.Length==tracks.Length;
+            checks["acquisition.actualPrepareCompletes"]=prepared&&!coordinator.WorkspaceBusy&&rows.Length==tracks.Length;
             checks["acquisition.tailAccepted"]=rows.Single(r=>r.Track==tracks[0]).Status.Reason is null;
             checks["acquisition.missingReferenceReason"]=rows.Single(r=>r.Track==tracks[1]).Status.Reason=="尾段较长且来源缺少全文对照，需手动确认";
             checks["acquisition.noCandidateReason"]=rows.Single(r=>r.Track==tracks[2]).Status.Reason=="来源未返回歌词候选";
@@ -67,7 +81,6 @@ public partial class MainWindow
             string castReason=MatchRules.Score(tracks[8],collective).Reason;
             checks["acquisition.collectiveCastReasonLocalized"]=castReason.StartsWith("原版卡司署名与发行版相符",StringComparison.Ordinal)
                 && (UiText.Language=="zh-Hans" || UiText.Status(castReason)!=castReason);
-            string otherEditionReason=MatchRules.Score(tracks[7],otherEdition).Reason;
             checks["acquisition.collaborationNeedsSameEdition"]=otherEditionReason=="合作署名有重合，但专辑或时长不足以确认录音"
                 && rows.Single(r=>r.Track==tracks[7]).Status.Reason==otherEditionReason
                 && (UiText.Language=="zh-Hans" || UiText.Status(otherEditionReason)!=otherEditionReason);

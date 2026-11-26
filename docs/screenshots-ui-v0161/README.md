@@ -22,7 +22,7 @@
 在完整解压的运行包目录中，可单独复验玻璃专项。数据与报告写入软件之外的新隔离目录：
 
 ```powershell
-$glassRoot = Join-Path $env:LOCALAPPDATA ("LumaLyrics-Checks\" + [guid]::NewGuid())
+$glassRoot = Join-Path $env:LOCALAPPDATA ("LumaLyrics-Verification\" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path "$glassRoot\data","$glassRoot\report" -Force | Out-Null
 & .\runtime\dotnet.exe .\LumaLyrics.dll --data-dir "$glassRoot\data" --verify-ui "$glassRoot\report" --verify-glass-backdrop --exit-after-capture
 ```
