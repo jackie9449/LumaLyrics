@@ -27,10 +27,16 @@ public sealed class OfflineWorkerLogTests
             Assert.Contains("ExitCode=unavailable", entry.Message);
             Assert.Contains("Stderr=empty", entry.Message);
             string disk = File.ReadAllText(log.CurrentLogPath);
+            Assert.DoesNotContain("[DEBUG]", disk);
             foreach (string group in groups) Assert.DoesNotContain(group, disk);
 
+            log.VerboseEnabled = true;
             await Assert.ThrowsAsync<InvalidDataException>(() => engine.TranslateAsync(groups, "de", default));
             Assert.Equal(2, log.RecentIssues().Count);
+            disk = File.ReadAllText(log.CurrentLogPath);
+            Assert.Contains("[DEBUG] [OfflineTranslation]", disk);
+            Assert.Matches(@"worker=failed engine=Argos sourceLanguage=de lines=2 elapsedMs=\d+", disk);
+            foreach (string group in groups) Assert.DoesNotContain(group, disk);
         }
         finally
         {

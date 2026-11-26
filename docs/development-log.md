@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-11-26 · 第二批详细调试日志与脱敏诊断摘要
+
+- `AppSettings.VerboseDiagnostics` 默认关闭，随配置保存并在启动与诊断页开关时同步 `AppLog.VerboseEnabled`。`AppLog.Sanitize` 与 `BuildSanitizedSummary` 脱敏数据目录、用户目录与临时目录路径及敏感字段，最多附加最近 20 条错误与告警。
+- 启用详细调试后，查词与预缓存（`LRCLIB` / `NetEase` / `AppleCatalog` / `Prefetch`）、Apple Music 队列/切歌/跳转关键步骤以及离线翻译和打轴子进程生命周期输出 `[DEBUG]` 路线、耗时、评分与来源计数，不记录歌词正文、译文或原始 TTML/OCR 内容。关闭时跳过格式化且不写 `[DEBUG]` 记录。
+- 诊断页新增「记录详细调试日志（排查问题时开启）」开关与「复制诊断摘要」按钮，提供内联状态与剪贴板失败提示，并完成简中、繁中、英语、日语四套文案校验。
+- `scripts/build.ps1` 的 Release 构建为 0 警告、0 错误；`scripts/test.ps1` 通过 Core 308/308、Infrastructure 712/712（共 1,020/1,020，0 失败、0 跳过），SQLite `user_version` 保持 5。隔离验证通过 `--verify-diagnostics` 四语言各 78/78（含六个主题的开关切换、脱敏摘要复制、剪贴板失败分支及滚动边界）、`--verify-batch-lyrics` 16/16 与 `--verify-lyric-acquisition` 66/66。真实 Apple Music 同步与在线来源表现待现场实测。
+
 ## 2026-11-26 · 第一批结构化日志与诊断
 
 - 主窗口、后台任务和崩溃处理共用个人数据目录下的日志。应用日志按 UTC 日期和大小轮换，仅在文件切换或首次写入时清理对应的应用与崩溃日志。诊断页可打开日志目录，按从新到旧的顺序显示本次运行最近的 50 条错误与告警。

@@ -459,6 +459,64 @@ public class LibraryTests : IDisposable
         File.WriteAllBytes(path,Library(count,title:title,duration:_=>10000));
         return (path,Path.Combine(dir,"lyrics.db"));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrefetchLogsOnlyEnabledRouteDecisionsAndOmitsSourceContent(bool verbose)
+    {
+        const string timed="[00:01]SYNTHETIC_FIRST_LINE\n[00:04]SYNTHETIC_SECOND_LINE\n[00:08]SYNTHETIC_LAST_LINE";
+        const string plain="SYNTHETIC_FIRST_LINE\nSYNTHETIC_SECOND_LINE\nSYNTHETIC_LAST_LINE";
+        const string translated="SYNTHETIC_TRANSLATED_LINE",extra="SYNTHETIC_RAW_FIELD";
+        string[] titles=["Fixture Exact","Fixture Search","Fixture Secondary"];
+        var (path,database)=BatchLibrary(3,i=>titles[i]);
+        var log=new AppLog(dir){VerboseEnabled=verbose};
+        object Candidate(string title,long id)=>new
+        {
+            id,trackName=title,artistName="Artist",albumName="Album",duration=10,
+            syncedLyrics=timed,plainLyrics=plain,fixtureField=extra
+        };
+        using var provider=new ResilientLyricsProvider(
+            new LrclibProvider(new BatchHandler((uri,_)=>
+            {
+                string query=QueryValue(uri);
+                if(uri.AbsolutePath=="/api/get")
+                    return Task.FromResult(query==titles[0]?Json(JsonSerializer.Serialize(Candidate(query,101)))
+                        :new HttpResponseMessage(HttpStatusCode.NotFound));
+                return Task.FromResult(query==titles[1]?Json(JsonSerializer.Serialize(new[]{Candidate(query,102)})):Json("[]"));
+            }),minimumInterval:TimeSpan.Zero,log:log),
+            new NetEaseTranslationProvider(new BatchHandler((uri,_)=>
+            {
+                if(uri.AbsolutePath=="/api/song/lyric")
+                    return Task.FromResult(Json(JsonSerializer.Serialize(new{code=200,lrc=new{lyric=timed},tlyric=new{lyric=translated}})));
+                return Task.FromResult(Json(JsonSerializer.Serialize(new{code=200,result=new{songs=new[]{
+                    new{id=103,name=titles[2],artists=new[]{new{name="Artist"}},album=new{name="Album"},duration=10000}
+                }}})));
+            }),TimeSpan.Zero,log:log),log);
+
+        await new LibraryPrefetcher(database,provider,pacing:TimeSpan.Zero,log:log).RunAsync(path,default);
+
+        using var repository=new LyricsRepository(database,true);
+        Assert.Equal(3,repository.GetLibraryProgress().Synced);
+        var lines=File.ReadAllLines(log.CurrentLogPath);
+        Assert.DoesNotContain(lines,line=>line.Contains("SYNTHETIC_",StringComparison.Ordinal)
+            || titles.Any(title=>line.Contains(title,StringComparison.Ordinal)));
+        var debug=lines.Where(line=>line.Contains("[DEBUG]",StringComparison.Ordinal)).ToArray();
+        if(!verbose){Assert.Empty(debug);return;}
+        foreach(var (category,route,chosen) in new[]{
+            ("[LRCLIB]","route=LRCLIB exact","LRCLIB #101"),
+            ("[LRCLIB]","route=LRCLIB search","LRCLIB #102"),
+            ("[NetEase]","route=NetEase keyword","NetEase #103"),
+            ("[Lookup]","route=complete","NetEase #103"),
+            ("[Prefetch]","route=LRCLIB exact sweep","LRCLIB #101"),
+            ("[Prefetch]","route=complete lookup","NetEase #103")
+        })
+        {
+            var entry=Assert.Single(debug,line=>line.Contains(category) && line.Contains(route)
+                && line.Contains("chosen="+chosen));
+            Assert.Matches(@"elapsedMs=\d+ candidates=1 score=1\.000 reason=\S+",entry);
+        }
+    }
     const string BatchOriginal="[00:01]A light returns across the harbor\n[00:04]The river bends past the morning fields\n[00:08]We walk the quiet road back home";
     static TaskCompletionSource Signal()=>new(TaskCreationOptions.RunContinuationsAsynchronously);
     static bool IsOrdinaryLrclibSearch(Uri uri)=>uri.AbsolutePath=="/api/search"

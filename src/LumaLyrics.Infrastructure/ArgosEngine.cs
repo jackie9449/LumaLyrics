@@ -24,6 +24,8 @@ public sealed class ArgosEngine(ArgosInstallation installation, AppLog? log = nu
         token.ThrowIfCancellationRequested();
         language = ArgosLanguages.Supported.Contains(sourceLanguage) ? sourceLanguage : "unknown";
         lineCount = texts.Count;
+        long started = Stopwatch.GetTimestamp();
+        bool completed = false;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(TimeSpan.FromMinutes(2));
         string stage = "checking model";
         try
@@ -33,8 +35,12 @@ public sealed class ArgosEngine(ArgosInstallation installation, AppLog? log = nu
             {
                 if (!installation.ReadyFor(sourceLanguage)) throw new InvalidDataException("Missing source language model");
                 stage = "starting worker";
+                if (log?.VerboseEnabled == true)
+                    log.Debug("OfflineTranslation", $"worker=start engine=Argos sourceLanguage={language} lines={lineCount}");
                 StartWorker();
             }
+            else if (log?.VerboseEnabled == true)
+                log.Debug("OfflineTranslation", $"worker=reuse engine=Argos sourceLanguage={language} lines={lineCount}");
             if (!preparedSources.Contains(sourceLanguage)) throw new InvalidDataException("Missing source language model");
             stage = "translating";
             var process = worker!;
@@ -42,7 +48,9 @@ public sealed class ArgosEngine(ArgosInstallation installation, AppLog? log = nu
             string? line=await process.StandardOutput.ReadLineAsync(timeout.Token);
             if(line is null||line.Length>1024*1024)throw new InvalidDataException("Offline engine failed");
             using var json=JsonDocument.Parse(line);if(!json.RootElement.TryGetProperty("Texts",out var results))throw new InvalidDataException("Offline translation failed or group exceeds model limit");
-            var values=results.Deserialize<string[]>()!;if(values.Length!=texts.Count||values.Any(s=>string.IsNullOrWhiteSpace(s)||s.Length>4000))throw new InvalidDataException("Invalid offline results");return values;
+            var values=results.Deserialize<string[]>()!;if(values.Length!=texts.Count||values.Any(s=>string.IsNullOrWhiteSpace(s)||s.Length>4000))throw new InvalidDataException("Invalid offline results");
+            completed = true;
+            return values;
         }
         catch (Exception ex)
         {
@@ -51,6 +59,14 @@ public sealed class ArgosEngine(ArgosInstallation installation, AppLog? log = nu
             await ResetAsync(failure).ConfigureAwait(false);
             if (ex is JsonException) throw new InvalidDataException("Invalid offline results");
             throw;
+        }
+        finally
+        {
+            if (log?.VerboseEnabled == true)
+            {
+                string outcome = completed ? "completed" : token.IsCancellationRequested ? "cancelled" : "failed";
+                log.Debug("OfflineTranslation", $"worker={outcome} engine=Argos sourceLanguage={language} lines={lineCount} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
+            }
         }
     }
 

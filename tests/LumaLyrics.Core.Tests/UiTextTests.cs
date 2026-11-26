@@ -48,6 +48,21 @@ public sealed class UiTextTests : IDisposable
     }
 
     [Theory]
+    [InlineData("zh-Hant")]
+    [InlineData("en")]
+    [InlineData("ja")]
+    public void VerboseDiagnosticsAndSummaryCopyHaveLocalizedControlsAndFeedback(string language)
+    {
+        UiText.SetLanguage(language);
+        foreach (string caption in new[]
+        {
+            "记录详细调试日志（排查问题时开启）", "详细日志已开启 · {0}", "详细日志已关闭 · {0}",
+            "复制诊断摘要", "已复制脱敏诊断摘要", "剪贴板暂不可用，请重试。"
+        })
+            Assert.NotEqual(caption, UiText.T(caption));
+    }
+
+    [Theory]
     [InlineData("en")][InlineData("ja")]
     public void FormattedMessagesPreserveTheirLiteralArguments(string language)
     {

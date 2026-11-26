@@ -26,6 +26,7 @@ public sealed class AppLog
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     readonly object gate = new();
     readonly string root;
+    readonly (string Pattern, string Alias)[] pathRedactions;
     readonly long maxFileBytes;
     readonly int maxAppFiles, maxCrashFiles;
     readonly Func<DateTimeOffset> clock;
@@ -42,6 +43,21 @@ public sealed class AppLog
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxAppFiles);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCrashFiles);
         root = dataRoot;
+        var directories = new[]
+        {
+            (Path: dataRoot, Alias: "<DataDir>"),
+            (Path: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Alias: "<UserProfile>"),
+            (Path: Path.GetTempPath(), Alias: "<Temp>")
+        };
+        // Match nested directories before their parents, including when the data directory is under Temp.
+        pathRedactions = directories
+            .Where(item => !string.IsNullOrEmpty(item.Path))
+            .Select(item => (Path: Path.TrimEndingDirectorySeparator(item.Path), item.Alias))
+            .OrderByDescending(item => item.Path.Length)
+            .Select(item => (OperatingSystem.IsWindows()
+                ? string.Join(@"[\\/]", item.Path.Split(['\\', '/']).Select(Regex.Escape))
+                : Regex.Escape(item.Path), item.Alias))
+            .ToArray();
         this.maxFileBytes = maxFileBytes;
         this.maxAppFiles = maxAppFiles;
         this.maxCrashFiles = maxCrashFiles;
@@ -76,6 +92,43 @@ public sealed class AppLog
     public IReadOnlyList<AppLogEntry> RecentIssues()
     {
         lock (gate) return issues.ToArray();
+    }
+
+    public string Sanitize(string? text)
+    {
+        string result = text ?? "";
+        var options = OperatingSystem.IsWindows() ? RegexOptions.IgnoreCase | RegexOptions.CultureInvariant : RegexOptions.None;
+        foreach (var (pattern, alias) in pathRedactions)
+            result = Regex.Replace(result, pattern, alias, options);
+        return SingleLine(result, MessageBytes);
+    }
+
+    public string BuildSanitizedSummary(string appVersion, int policyVersion,
+        IReadOnlyDictionary<string, string?> statusFields, int maxIssues = 20)
+    {
+        var summary = new StringBuilder();
+        summary.AppendLine($"AppVersion: {Sanitize(appVersion)}");
+        summary.AppendLine($"OS: {Environment.OSVersion}");
+        summary.AppendLine($"PolicyVersion: {policyVersion.ToString(CultureInfo.InvariantCulture)}");
+        summary.AppendLine($"VerboseDiagnostics: {VerboseEnabled}");
+        summary.AppendLine($"LogFile: {Sanitize(Path.GetFileName(CurrentLogPath))}");
+        foreach (var (key, value) in statusFields)
+        {
+            string label = Sanitize(key);
+            string detail = SensitiveDetail.IsMatch(label + ":") ? "[redacted]" : Sanitize(value);
+            summary.AppendLine($"{label}: {detail}");
+        }
+
+        summary.AppendLine("RecentIssues:");
+        var recent = RecentIssues();
+        int count = Math.Clamp(maxIssues, 0, recent.Count);
+        if (count == 0) summary.AppendLine("(none)");
+        for (int i = recent.Count - count; i < recent.Count; i++)
+        {
+            var entry = recent[i];
+            summary.AppendLine($"[{entry.Level.ToString().ToUpperInvariant()}] [{Sanitize(entry.Category)}] {Sanitize(entry.Message)}");
+        }
+        return summary.ToString();
     }
 
     public static string FormatException(Exception ex)

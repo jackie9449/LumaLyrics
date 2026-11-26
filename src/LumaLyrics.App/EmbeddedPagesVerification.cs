@@ -38,9 +38,38 @@ public partial class MainWindow
             buttons.Single(b=>Equals(b.Content,UiText.T("刷新诊断"))).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             checks[$"embedded.{theme.Id}.logRefresh"]=issues.Text.Contains(marker,StringComparison.Ordinal);
             var scroll=embeddedPageHost.Content as ScrollViewer ?? throw new InvalidOperationException("Missing diagnostics scroll viewer");
-            issues.BringIntoView();await Dispatcher.InvokeAsync(UpdateLayout,System.Windows.Threading.DispatcherPriority.ContextIdle);
-            Rect bounds=issues.TransformToAncestor(scroll).TransformBounds(new Rect(issues.RenderSize));
-            checks[$"embedded.{theme.Id}.logBounds"]=bounds.Left>=-1 && bounds.Top>=-1 && bounds.Right<=scroll.ActualWidth+1 && bounds.Bottom<=scroll.ActualHeight+1;
+            async Task<bool> FitsWhenScrolledTo(FrameworkElement control)
+            {
+                control.BringIntoView();
+                await Dispatcher.InvokeAsync(UpdateLayout,System.Windows.Threading.DispatcherPriority.ContextIdle);
+                Rect bounds=control.TransformToAncestor(scroll).TransformBounds(new Rect(control.RenderSize));
+                return control.IsVisible && bounds.Left>=-1 && bounds.Top>=-1 && bounds.Right<=scroll.ActualWidth+1 && bounds.Bottom<=scroll.ActualHeight+1;
+            }
+            var page=(DiagnosticsWindow)embeddedPage!;
+            var toggle=Descendants<CheckBox>(scroll).Single(box=>Equals(box.Content,UiText.T("记录详细调试日志（排查问题时开启）")));
+            var copy=buttons.Single(button=>Equals(button.Content,UiText.T("复制诊断摘要")));
+            checks[$"embedded.{theme.Id}.diagnosticControlBounds"]=await FitsWhenScrolledTo(toggle) && await FitsWhenScrolledTo(copy);
+            bool originalVerbose=settings.VerboseDiagnostics;
+            toggle.IsChecked=true;
+            string fileName=Path.GetFileName(store.Logger.CurrentLogPath);
+            checks[$"embedded.{theme.Id}.verboseOn"]=settings.VerboseDiagnostics && store.Logger.VerboseEnabled &&
+                Descendants<TextBlock>(scroll).Any(label=>label.Text==UiText.F($"详细日志已开启 · {fileName}"));
+            toggle.IsChecked=false;
+            checks[$"embedded.{theme.Id}.verboseOff"]=!settings.VerboseDiagnostics && !store.Logger.VerboseEnabled &&
+                Descendants<TextBlock>(scroll).Any(label=>label.Text==UiText.F($"详细日志已关闭 · {fileName}"));
+            toggle.IsChecked=originalVerbose;
+
+            string? summary=null;
+            page.CopyText=value=>summary=value;
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            checks[$"embedded.{theme.Id}.diagnosticCopy"]=summary is not null && summary.Contains(marker) &&
+                summary.Contains("<DataDir>") && !summary.Contains(store.Root,StringComparison.OrdinalIgnoreCase) &&
+                Descendants<TextBlock>(scroll).Any(label=>label.IsVisible && label.Text==UiText.T("已复制脱敏诊断摘要"));
+            page.CopyText=_=>throw new System.Runtime.InteropServices.COMException();
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var failure=Descendants<TextBlock>(scroll).Single(label=>label.Text==UiText.T("剪贴板暂不可用，请重试。"));
+            checks[$"embedded.{theme.Id}.clipboardFailure"]=await FitsWhenScrolledTo(failure);
+            checks[$"embedded.{theme.Id}.logBounds"]=await FitsWhenScrolledTo(issues);
             VisualVerification.Save((FrameworkElement)Content,Path.Combine(directory,$"embedded-log-{theme.Id}.png"),true);
             ShowLyricsPage();
             checks[$"embedded.{theme.Id}.return"]=LyricsPage.IsVisible && embeddedPageHost.Content is null;

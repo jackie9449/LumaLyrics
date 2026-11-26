@@ -229,5 +229,75 @@ public sealed class AppLogTests : IDisposable
         Assert.Empty(log.RecentIssues());
     }
 
+    [Fact]
+    public void VerboseDiagnosticsIsOptInForNewAndLegacySettingsAndRoundTrips()
+    {
+        var store = new SettingsStore(root.FullName);
+        Assert.False(new AppSettings().VerboseDiagnostics);
+        Assert.False(store.Load().VerboseDiagnostics);
+        File.WriteAllText(Path.Combine(root.FullName, "settings.json"), "{}");
+        var settings = store.Load();
+        Assert.False(settings.VerboseDiagnostics);
+        foreach (bool enabled in new[] { true, false })
+        {
+            settings.VerboseDiagnostics = enabled;
+            store.Save(settings);
+            Assert.Equal(enabled, new SettingsStore(root.FullName).Load().VerboseDiagnostics);
+        }
+    }
+
+    [Fact]
+    public void SummaryReplacesNestedPathsInKeysValuesAndIssues()
+    {
+        char slash = Path.DirectorySeparatorChar;
+        var log = new AppLog(root.FullName + slash, clock: () => Start) { VerboseEnabled = true };
+        string profile = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        string temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        var status = new Dictionary<string, string?>();
+        foreach (var (directory, alias) in new[] { (root.FullName, "<DataDir>"), (profile, "<UserProfile>"), (temp, "<Temp>") })
+        {
+            status[$"Location {directory}"] = $"{directory}{slash}synthetic";
+            Assert.Equal(alias + slash, log.Sanitize(directory + slash));
+            if (OperatingSystem.IsWindows())
+                Assert.Equal(alias + "/synthetic", log.Sanitize(directory.ToUpperInvariant().Replace('\\', '/') + "/synthetic"));
+        }
+        log.Warn("Synthetic", "excluded early issue");
+        log.Warn("Synthetic", $"file {root.FullName}{slash}fixture");
+        log.Error("Synthetic", "late issue");
+        status["Synthetic detail"] = "status\r\nAuthorization: Bearer synthetic-secret-value";
+        status["Access-Token"] = "synthetic-private-value";
+        string summary = log.BuildSanitizedSummary("0.0-synthetic", 987, status, 2);
+        foreach (string alias in new[] { "<DataDir>", "<UserProfile>", "<Temp>" })
+            Assert.Contains($"Location {alias}: {alias}{slash}synthetic", summary);
+        foreach (string directory in new[] { root.FullName, profile, temp })
+            Assert.DoesNotContain(directory, summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("AppVersion: 0.0-synthetic", summary);
+        Assert.Contains($"OS: {Environment.OSVersion}", summary);
+        Assert.Contains("PolicyVersion: 987", summary);
+        Assert.Contains("VerboseDiagnostics: True", summary);
+        Assert.Contains("LogFile: app-20320405.log", summary);
+        Assert.Contains($"[WARN] [Synthetic] file <DataDir>{slash}fixture", summary);
+        Assert.Contains("[ERROR] [Synthetic] late issue", summary);
+        Assert.DoesNotContain("excluded early issue", summary);
+        Assert.DoesNotContain("synthetic-secret-value", summary);
+        Assert.Contains("Access-Token: [redacted]", summary);
+        Assert.DoesNotContain("synthetic-private-value", summary);
+    }
+
+    [Fact]
+    public void SummaryShowsAnEmptyIssueListAndDefaultsToTheLatestTwenty()
+    {
+        var log = new AppLog(root.FullName);
+        var status = new Dictionary<string, string?> { ["Synthetic status"] = null };
+        Assert.Contains("(none)", log.BuildSanitizedSummary("0", 1, status));
+        for (int i = 0; i < 21; i++)
+            log.Warn("Synthetic", $"issue-{i:D2}");
+        string summary = log.BuildSanitizedSummary("0", 1, status);
+        Assert.Equal(20, summary.Split("[WARN]").Length - 1);
+        Assert.DoesNotContain("issue-00", summary);
+        Assert.Contains("issue-20", summary);
+        Assert.Contains("(none)", log.BuildSanitizedSummary("0", 1, status, 0));
+    }
+
     public void Dispose() => root.Delete(true);
 }

@@ -1,5 +1,11 @@
 {
   "打开日志目录": "Open log folder",
+  "记录详细调试日志（排查问题时开启）": "Record detailed debug logs for troubleshooting",
+  "详细日志已开启 · {0}": "Verbose logging on · {0}",
+  "详细日志已关闭 · {0}": "Verbose logging off · {0}",
+  "复制诊断摘要": "Copy diagnostic summary",
+  "已复制脱敏诊断摘要": "Sanitized diagnostic summary copied",
+  "剪贴板暂不可用，请重试。": "The clipboard is unavailable. Try again.",
   "最近错误与告警": "Recent errors and warnings",
   "暂无错误或告警": "No errors or warnings",
   "\n校对记录已保存到个人资料。文字一致不代表时间轴或译文含义已核实。": "\nReview saved to your personal data. Matching text does not verify timing or translation accuracy.",

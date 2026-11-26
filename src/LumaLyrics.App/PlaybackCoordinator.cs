@@ -335,6 +335,13 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
         LyricsStatus="查词响应缓存已清理，个人歌词与封面已保留";Updated?.Invoke();
     }
     public void SaveSettings() => store.Save(Settings);
+    public void SetVerboseDiagnostics(bool enabled)
+    {
+        Settings.VerboseDiagnostics = enabled;
+        store.Logger.VerboseEnabled = enabled;
+        SaveSettings();
+        store.Logger.Info("Diagnostics", $"Verbose diagnostics {(enabled ? "enabled" : "disabled")}");
+    }
     public void SettingsChanged()
     {
         if(!Settings.OnlineLookup){lookup?.Cancel();requests.Next();foregroundLookupActive=false;if(Binding is null)LyricsStatus="联网查词已关闭，可导入本地歌词";}

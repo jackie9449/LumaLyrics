@@ -42,12 +42,19 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     internal async Task<AppleLocalizedRelease?> FindAsync(Track track,CancellationToken token)
     {
+        long started=Environment.TickCount64;
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(25));
         try
         {
             var release=await FindWithinBudgetAsync(track,budget.Token);
             budget.Token.ThrowIfCancellationRequested();
+            if (log?.VerboseEnabled == true)
+            {
+                string outcome=release is null?"candidates=0 reason=no verified release chosen=(none)"
+                    :$"candidates=1 reason=verified release chosen=Apple #{release.Published.Id} tracks={release.Published.Count}";
+                log.Debug("AppleCatalog",$"route=Apple US+JP elapsedMs={Environment.TickCount64-started} {outcome}");
+            }
             return release;
         }
         catch(OperationCanceledException) when(!token.IsCancellationRequested)

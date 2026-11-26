@@ -30,12 +30,13 @@ public partial class App : System.Windows.Application
             catch(Exception error){MessageBox.Show(UiText.Status(error.Message),UiText.T("浮光歌词 · 目录未切换"));Shutdown();return;}
         }
         activeStore = new SettingsStore(dataDirectory);
-        UiText.SetLanguage(activeStore.Load().UiLanguage);
+        var settings = activeStore.Load();
+        UiText.SetLanguage(settings.UiLanguage);
         var mutexSuffix=dataDirectory.Equals(Path.GetFullPath(DataDirectoryConfiguration.DefaultRoot),StringComparison.OrdinalIgnoreCase)?"Desktop":Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(dataDirectory.ToLowerInvariant())))[..16];
         mutex = new Mutex(true, "Local\\LumaLyrics."+mutexSuffix, out bool created);
         if (!created) { MessageBox.Show(UiText.T("浮光歌词已在运行，请从系统托盘恢复窗口。"), UiText.T("浮光歌词")); Shutdown(); return; }
         if((e.Args.Contains("--verify-import")||e.Args.Contains("--capture-dir")||e.Args.Contains("--verify-ui")||e.Args.Contains("--verify-native-library-playback")) && dataArg<0){MessageBox.Show(UiText.T("验证模式必须通过 --data-dir 使用独立数据目录。"));Shutdown();return;}
-        var window = new MainWindow(activeStore); MainWindow = window; window.Show();
+        var window = new MainWindow(activeStore, settings); MainWindow = window; window.Show();
     }
 
     void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs a)

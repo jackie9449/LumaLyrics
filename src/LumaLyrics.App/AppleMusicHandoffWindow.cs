@@ -10,8 +10,13 @@ internal static partial class AppleMusicLibraryHandoff
     static readonly object windowStateGate=new();
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint handle,int command);
     internal sealed record HandoffWindow(nint Handle,int ProcessId,bool WasMinimized);
-    internal sealed class HandoffContext
+    // Private verification can inspect native UI payloads. The application callback
+    // accepts only fixed operation/step names, a monotonic timestamp and a count.
+    internal delegate void DiagnosticStep(string operation, string step, long started, int? count);
+    internal sealed class HandoffContext(string operation = "", DiagnosticStep? diagnosticStep = null)
     {
+        readonly long started = diagnosticStep is null ? 0 : Stopwatch.GetTimestamp();
+        internal void ReportStep(string step, int? count = null) => diagnosticStep?.Invoke(operation, step, started, count);
         internal HandoffWindow? Window;
         internal long Version;
         internal volatile bool CommandAttempted;

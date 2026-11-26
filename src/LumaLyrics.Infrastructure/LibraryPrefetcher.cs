@@ -90,9 +90,14 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                     CheckRun();
                     if(staged.IsPrimaryRateLimited){sweepRateLimited=true;break;}
                     var track=recording.First().Track;
+                    long lookupStarted=Environment.TickCount64;
                     var exact=await staged.LookupExactAsync(track,runToken);
                     CheckRun();
-                    if(exact is not null && AutomaticLyricsMatcher.Select(track,exact) is {Candidate.Instrumental:false} best)
+                    var match=exact is null?null:AutomaticLyricsMatcher.Select(track,exact);
+                    if (log?.VerboseEnabled == true && exact is not null)
+                        LyricsLookupDiagnosis.Trace(log,"Prefetch","LRCLIB exact sweep",lookupStarted,track,exact,
+                            match is {Candidate.Instrumental:false}?match.Candidate:null);
+                    if(exact is not null && match is {Candidate.Instrumental:false} best)
                     {
                         SaveResult(recording,exact,best);
                         resolved.Add(recording.Key);
@@ -148,6 +153,7 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
 
                         var recording=remaining[slot];
                         var track=recording.First().Track;
+                        long lookupStarted=Environment.TickCount64;
                         IReadOnlyList<LyricsCandidate> candidates=[];
                         Exception? error=null;
                         try
@@ -166,11 +172,17 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                             batchToken.ThrowIfCancellationRequested();
                             if(error is null)
                             {
-                                SaveResult(recording,candidates,AutomaticLyricsMatcher.Select(track,candidates));
+                                var selected=AutomaticLyricsMatcher.Select(track,candidates);
+                                if (log?.VerboseEnabled == true)
+                                    LyricsLookupDiagnosis.Trace(log,"Prefetch","complete lookup",lookupStarted,track,candidates,
+                                        selected?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,candidates));
+                                SaveResult(recording,candidates,selected);
                                 consecutiveErrors=0;
                             }
                             else
                             {
+                                if (log?.VerboseEnabled == true)
+                                    log.Debug("Prefetch",$"route=complete lookup elapsedMs={Environment.TickCount64-lookupStarted} candidates=0 reason={error.GetType().Name} chosen=(none)");
                                 foreach(var item in recording)
                                     if(repository.IsCurrentLibraryMember(item) && !KeepLocalBinding(item,repository.FindReadOnly(item.Track)))
                                         repository.SetLibraryState(item,"Error",error.Message);

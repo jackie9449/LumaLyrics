@@ -387,6 +387,8 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
             var header=JsonSerializer.SerializeToUtf8Bytes(new{Count=audio?.Count??0,Lines=lines,
                 KanaReadings=engine==LyricTimingEngine.Japanese?JapaneseKana.CanonicalReadings:null});
             if(header.Length>512*1024)throw new InvalidDataException("打轴原词超过 128 KB。");
+            if (log?.VerboseEnabled == true)
+                log.Debug("LyricTiming", $"worker=start operation={(audio is null ? "coverage" : "align")} engine={engine} sourceLanguage={Model.LyricsLanguage ?? "multilingual"} lines={lines.Length}");
             process=Process.Start(WorkerStartInfo(audio is null))??throw new InvalidDataException(RuntimeError);
             stderr=WorkerStandardError.DrainAsync(process.StandardError.BaseStream,stderrLifetime.Token);
             output=ReadOutputAsync(process.StandardOutput,deadline.Token);
@@ -442,6 +444,11 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
                 {
                     string exitCode=process is {HasExited:true}?process.ExitCode.ToString():"unavailable";
                     log?.Error("LyricTiming",$"{failure}. Engine={engine} ExitCode={exitCode} ElapsedMs={elapsed.ElapsedMilliseconds} Stderr={excerpt}");
+                }
+                if (log?.VerboseEnabled == true)
+                {
+                    string outcome = failure is not null ? "failed" : token.IsCancellationRequested ? "cancelled" : "completed";
+                    log.Debug("LyricTiming", $"worker={outcome} operation={(audio is null ? "coverage" : "align")} engine={engine} sourceLanguage={Model.LyricsLanguage ?? "multilingual"} lines={lines.Length} elapsedMs={elapsed.ElapsedMilliseconds}");
                 }
                 process?.Dispose();
             }

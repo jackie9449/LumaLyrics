@@ -55,6 +55,7 @@ public sealed partial class NetEaseTranslationProvider
     async Task<ReleaseLookup> FindLocalizedSongAsync(Track track,IReadOnlyList<CatalogSong> hints,CancellationToken token)
     {
         if(appleCatalog is null || !MayNeedLocalizedRelease(track,hints))return default;
+        long started=Environment.TickCount64;
         var checkedReleases=Volatile.Read(ref sessionCache).CheckedReleases;
         try
         {
@@ -69,7 +70,7 @@ public sealed partial class NetEaseTranslationProvider
                 // Reuse evidence for the verified Apple edition. A track absent from the
                 // cached Apple album can still resolve through the normal catalog search.
                 if(checkedReleases.TryGetValue(apple,out var cached) && cached.Expires>DateTimeOffset.UtcNow)
-                    return new(FindSong(track,cached.Songs),false);
+                    return FromSongs(cached.Songs);
 
                 using var neteaseBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
                 neteaseBudget.CancelAfter(TimeSpan.FromSeconds(20));
@@ -78,7 +79,7 @@ public sealed partial class NetEaseTranslationProvider
                 if(!checkedReleases.ContainsKey(apple) && checkedReleases.Count>=ReleaseCacheCapacity)
                     checkedReleases.Remove(checkedReleases.MinBy(pair=>pair.Value.Expires).Key);
                 checkedReleases[apple]=new(DateTimeOffset.UtcNow+(songs.Count>0?TimeSpan.FromHours(1):TimeSpan.FromMinutes(5)),songs);
-                return new(FindSong(track,songs),false);
+                return FromSongs(songs);
             }
             finally{releaseGate.Release();}
         }
@@ -91,6 +92,15 @@ public sealed partial class NetEaseTranslationProvider
         {
             token.ThrowIfCancellationRequested();
             return new(null,true);
+        }
+
+        ReleaseLookup FromSongs(IReadOnlyList<CatalogSong> songs)
+        {
+            var chosen=FindSong(track,songs);
+            if (log?.VerboseEnabled == true)
+                LyricsLookupDiagnosis.Trace(log,"NetEase","NetEase localized-release",started,track,
+                    songs.Select(song=>song.Candidate).ToArray(),chosen?.Candidate);
+            return new(chosen,false);
         }
     }
 

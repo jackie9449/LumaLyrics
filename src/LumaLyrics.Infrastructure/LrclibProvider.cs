@@ -121,16 +121,20 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
     {
         track=TrackMetadata.FromAppleSession(track);
         if(searchOnly || !track.DurationMs.HasValue)return new([]);
+        long started=Environment.TickCount64;
+        LyricsLookupResult? result=null;
         try
         {
             var raw=await GetAsync($"get?track_name={Escape(track.Title)}&artist_name={Escape(track.Artist)}&album_name={Escape(track.Album)}&duration={(track.DurationMs.Value/1000).ToString("0.###",System.Globalization.CultureInfo.InvariantCulture)}",token);
-            if(raw is null)return new([]);
+            if(raw is null)return result=new([]);
             using var doc=JsonDocument.Parse(raw);
-            return new([Parse(doc.RootElement)]);
+            return result=new([Parse(doc.RootElement)]);
         }
-        catch(LyricsProviderException e) when(e.StatusCode>=500){return new([],[$"LRCLIB 精确匹配（{e.StatusCode}）"]);}
+        catch(LyricsProviderException e) when(e.StatusCode>=500){return result=new([],[$"LRCLIB 精确匹配（{e.StatusCode}）"]);}
         catch(JsonException){throw new LyricsProviderException("歌词服务返回了无法解析的内容。");}
         catch(InvalidOperationException){throw new LyricsProviderException("歌词服务返回的数据格式无效。");}
+
+        finally{TraceOutcome("LRCLIB exact",started,track,result,token);}
     }
     public async Task<IReadOnlyList<LyricsCandidate>> LookupAsync(Track track,CancellationToken token)
         =>await CompleteLookupAsync(track,await LookupExactAsync(track,token),token);
@@ -141,11 +145,13 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
         token.ThrowIfCancellationRequested();
         if(AutomaticLyricsMatcher.Select(track,exact) is {Candidate.Instrumental:false})return exact;
         var all=exact.ToList();var unavailable=exact.UnavailableSources;
+        long started=Environment.TickCount64;
+        IReadOnlyList<LyricsCandidate>? result=null;
         try
         {
             string? search;
             try{search=await GetAsync($"search?track_name={Escape(track.Title)}&artist_name={Escape(track.Artist)}", token);}
-            catch(LyricsProviderException ex) when(ex.StatusCode>=500 && all.Count>0){return new LyricsLookupResult(all,unavailable.Append($"LRCLIB 搜索（{ex.StatusCode}）"));}
+            catch(LyricsProviderException ex) when(ex.StatusCode>=500 && all.Count>0){return result=new LyricsLookupResult(all,unavailable.Append($"LRCLIB 搜索（{ex.StatusCode}）"));}
             if (search is not null) { using var doc = JsonDocument.Parse(search); foreach (var e in doc.RootElement.EnumerateArray()) all.Add(Parse(e)); }
             // Observed Apple Music 1.1538: Artist="artist — album", AlbumTitle="".
             // Supplement search only. Scoring keeps the original metadata, requiring
@@ -157,10 +163,23 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
                 if(supplement is not null){using var doc=JsonDocument.Parse(supplement);foreach(var e in doc.RootElement.EnumerateArray())all.Add(Parse(e));}
             }
             var filtered=all.Where(x => x.Instrumental || !string.IsNullOrWhiteSpace(x.Content)).DistinctBy(x => x.Id).Take(100).ToArray();
-            return unavailable.Count>0?new LyricsLookupResult(filtered,unavailable):filtered;
+            return result=unavailable.Count>0?new LyricsLookupResult(filtered,unavailable):filtered;
         }
         catch (JsonException) { throw new LyricsProviderException("歌词服务返回了无法解析的内容。"); }
         catch (InvalidOperationException) { throw new LyricsProviderException("歌词服务返回的数据格式无效。"); }
+
+        finally{TraceOutcome("LRCLIB search",started,track,result,token);}
+    }
+
+    void TraceOutcome(string route,long started,Track track,IReadOnlyList<LyricsCandidate>? result,CancellationToken token)
+    {
+        if (log?.VerboseEnabled == true)
+        {
+            if(result is null)
+                log.Debug("LRCLIB",$"route={route} elapsedMs={Environment.TickCount64-started} candidates=0 reason={(token.IsCancellationRequested?"cancelled":"source failure")} chosen=(none)");
+            else
+                LyricsLookupDiagnosis.Trace(log,"LRCLIB",route,started,track,result,AutomaticLyricsMatcher.Select(track,result)?.Candidate);
+        }
     }
     public void Dispose() { client.Dispose(); } // In-flight cancellation may still release the gate.
 }

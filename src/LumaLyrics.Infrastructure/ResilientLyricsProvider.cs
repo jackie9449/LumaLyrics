@@ -24,10 +24,12 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
     Dictionary<(string Fingerprint,long DurationBucket),EmptySources> emptyCache=new();
     readonly ILyricsProvider primary;
     readonly ITranslationProvider secondary;
+    readonly AppLog? log;
     internal bool IsPrimaryRateLimited => primary is LrclibProvider lrclib && lrclib.IsRateLimited;
     internal bool IsSecondaryRateLimited => secondary is NetEaseTranslationProvider netease && netease.IsRateLimited;
     public ResilientLyricsProvider(ILyricsProvider? primary=null,ITranslationProvider? secondary=null,AppLog? log=null)
     {
+        this.log=log;
         this.primary=primary??new LrclibProvider(log:log);
         this.secondary=secondary??new NetEaseTranslationProvider(log:log);
     }
@@ -44,6 +46,7 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
     public async Task<LyricsLookupResult> CompleteLookupAsync(Track track,LyricsLookupResult? exact,CancellationToken token,
         bool preferTranslation=true,bool bypassSessionCache=false)
     {
+        long started=Environment.TickCount64;
         track=TrackMetadata.FromAppleSession(track);
         token.ThrowIfCancellationRequested();
         var cache=Volatile.Read(ref emptyCache);
@@ -54,6 +57,11 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         var now=DateTimeOffset.UtcNow;
         bool skipPrimary=exact is null && previous.PrimaryEmptyUntil>now;
         bool skipSecondary=previous.SecondaryEmptyUntil>now;
+        if (log?.VerboseEnabled == true)
+        {
+            if(skipPrimary || skipSecondary)
+                log.Debug("Lookup",$"route=session empty-cache skip elapsedMs={Environment.TickCount64-started} candidates=0 reason=previously empty primary={skipPrimary} secondary={skipSecondary}");
+        }
 
         var found=new List<LyricsCandidate>();var unavailable=new List<string>();int reachable=0;
         bool primaryUnavailable=false,secondaryUnavailable=false,secondaryReached=false;
@@ -71,8 +79,9 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
                     primaryUnavailable=true;
                     unavailable.AddRange(status.UnavailableSources);
                 }
-                if(AutomaticLyricsMatcher.Select(track,found) is {Candidate.Instrumental:false})
+                if(AutomaticLyricsMatcher.Select(track,found) is {Candidate.Instrumental:false} best)
                 {
+                    LyricsLookupDiagnosis.Trace(log,"Lookup","primary",started,track,found,best.Candidate);
                     ForgetEmptySources();
                     return new LyricsLookupResult(found,unavailable);
                 }
@@ -133,7 +142,10 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
             }
         }
         var lookupResult=new LyricsLookupResult(found.DistinctBy(c=>(c.ProviderName,c.Id)),unavailable,translationCandidates,catalogStatus);
-        if(AutomaticLyricsMatcher.Select(track,lookupResult) is not null)ForgetEmptySources();
+        var selected=AutomaticLyricsMatcher.Select(track,lookupResult);
+        if (log?.VerboseEnabled == true)
+            LyricsLookupDiagnosis.Trace(log,"Lookup","complete",started,track,lookupResult,selected?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,lookupResult));
+        if(selected is not null)ForgetEmptySources();
         else
         {
             // A partial response can still carry a checked static original.

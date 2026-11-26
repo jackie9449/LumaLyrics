@@ -31,7 +31,9 @@ internal static partial class AppleMusicLibraryHandoff
             var firstMatches=first is null?[]:album.Songs.Where(s=>MusicLibraryPlayback.NamesMatch(s.Track,first.Names.Concat(new[]{s.Artist,s.Album}).ToArray())).ToArray();
             if(firstMatches.Length!=1)continue;
             request.FirstTrack=firstMatches[0].Track;
-            token.ThrowIfCancellationRequested();context.CommandAttempted=true;play.Patterns.Invoke.Pattern.Invoke();trace?.Invoke("albumPlayInvoked",new{album.Title,album.Artist});return null;
+            token.ThrowIfCancellationRequested();context.CommandAttempted=true;play.Patterns.Invoke.Pattern.Invoke();
+            context.ReportStep("albumPlayInvoked", rows.Length);
+            trace?.Invoke("albumPlayInvoked",new{album.Title,album.Artist});return null;
         }
         return UiText.T("Apple Music 暂未提供这张专辑的播放按钮，请稍后重试。");
     }

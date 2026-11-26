@@ -5,7 +5,8 @@ namespace LumaLyrics.App;
 
 internal sealed record LibraryPlayResult(bool Confirmed,string Message,bool ActivateWindow=true);
 
-internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,Action<string,object?>? trace=null,TimeSpan? confirmationDelay=null,AppLog? log=null)
+internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,Action<string,object?>? trace=null,TimeSpan? confirmationDelay=null,AppLog? log=null,
+    AppleMusicLibraryHandoff.DiagnosticStep? diagnosticStep=null)
 {
     int pending;
     readonly object selectionGate=new();
@@ -37,9 +38,11 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
     }
     internal async Task<MusicQueueSnapshot> ReadQueueAsync(CancellationToken token)
     {
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var queue=await AppleMusicLibraryHandoff.ReadQueueAsync(token,trace);
+            diagnosticStep?.Invoke(nameof(ReadQueueAsync), queue.Available ? (queue.IsComplete ? "queueComplete" : "queuePartial") : "queueUnavailable", started, queue.Upcoming.Count);
             if(!token.IsCancellationRequested && (!queue.Available || !queue.IsComplete))
                 log?.Warn("AppleMusic",queue.Available?"ReadQueueAsync returned a partial queue.":"ReadQueueAsync could not read the queue.");
             return queue;
@@ -85,13 +88,21 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
     }
     async Task<LibraryPlayResult> RunCommandAsync(Func<AppleMusicLibraryHandoff.HandoffContext,Task<LibraryPlayResult>> action,CancellationToken token,[CallerMemberName] string operation="")
     {
-        Interlocked.Increment(ref pending);var context=new AppleMusicLibraryHandoff.HandoffContext();LibraryPlayResult? result=null;bool minimized=false;
+        Interlocked.Increment(ref pending);var context=new AppleMusicLibraryHandoff.HandoffContext(operation, diagnosticStep);LibraryPlayResult? result=null;bool minimized=false;
         try
         {
-            try{result=await action(context);}
+            try
+            {
+                context.ReportStep("handoffStarted");
+                result=await action(context);
+            }
             finally
             {
-                try{minimized=await AppleMusicLibraryHandoff.CompleteHandoffWindowAsync(context,result?.Confirmed==true && !token.IsCancellationRequested,trace);}
+                try
+                {
+                    minimized=await AppleMusicLibraryHandoff.CompleteHandoffWindowAsync(context,result?.Confirmed==true && !token.IsCancellationRequested,trace);
+                    context.ReportStep(token.IsCancellationRequested ? "handoffCancelled" : result?.Confirmed == true ? "handoffConfirmed" : "handoffUnconfirmed");
+                }
                 finally{Interlocked.Decrement(ref pending);HandoffCompleted?.Invoke();}
             }
             token.ThrowIfCancellationRequested();
@@ -202,6 +213,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
             await coordinator.Source.RefreshAsync().WaitAsync(readToken);return coordinator.Source.Latest;
         }
         bool confirmed=await MusicPlaybackConfirmation.WaitAsync(Read,matches,issued,token);
+        context.ReportStep(confirmed ? "playbackConfirmed" : "playbackUnconfirmed");
         trace?.Invoke("playbackConfirmation",new{confirmed,elapsed=(DateTimeOffset.UtcNow-issued).TotalSeconds});
         return confirmed?new(true,message):new(false,UiText.T("已等待 Apple Music 确认播放，但尚未收到所选录音的有效状态。当前歌词继续跟随实际播放，可稍后重试。"));
     }

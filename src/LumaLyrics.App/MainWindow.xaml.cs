@@ -30,16 +30,28 @@ public partial class MainWindow : Window
     string displayedChineseScript="original";string[] displayOriginalLines=[],displayTranslationLines=[];
     ArtworkPalette? artworkPalette;
     public bool CanRecoverOverlay => tray?.Visible == true;
-    public MainWindow(string? dataDirectory=null) : this(new SettingsStore(dataDirectory)) { }
-    internal MainWindow(SettingsStore store)
+    internal static string AppVersion { get; } = ReadAppVersion();
+    static string ReadAppVersion()
     {
-        this.store=store;settings=store.Load();UiText.SetLanguage(settings.UiLanguage);AppMotion.SetEnabled(this,true);AppMotion.Configure(settings.ReduceMotion);ThemeManager.Apply(settings.UiTheme,applicationScope:Resources);
+        var assembly = typeof(MainWindow).Assembly;
+        return assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version ?? assembly.GetName().Version?.ToString() ?? "unknown";
+    }
+
+    public MainWindow(string? dataDirectory=null) : this(new SettingsStore(dataDirectory)) { }
+    internal MainWindow(SettingsStore store, AppSettings? loadedSettings = null)
+    {
+        this.store=store;
+        settings = loadedSettings ?? store.Load();
+        store.Logger.VerboseEnabled = settings.VerboseDiagnostics;
+        UiText.SetLanguage(settings.UiLanguage);AppMotion.SetEnabled(this,true);AppMotion.Configure(settings.ReduceMotion);ThemeManager.Apply(settings.UiTheme,applicationScope:Resources);
         InitializeComponent();Icon=ApplicationIcon.CreateWindowIcon();AppMotion.SetIsSelected(LyricsNav,true);DataContext=vm;coordinator=new(Dispatcher,store,settings);
         LocalPlaybackShortcut.Attach(this,()=>HandleGlobalShortcut(ShortcutAction.PlayPause));
         BrandLatinSuffix.Visibility=UiText.Language is "en" or "ja"?Visibility.Collapsed:Visibility.Visible;
         ChineseScriptHost.Content=ChineseScriptDisplay.CreateSelector(coordinator);
         FooterActions.SizeChanged+=(_,_)=>ApplyFooterLayout();
-        playbackBridge=new(coordinator,log:store.Logger);playbackSidebar=new(this,PlaybackQueueHost,playbackBridge.ReadQueueAsync,token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),()=>_=ShowMusicLibraryAsync(),()=>playbackBridge.IsBusy,playbackBridge.PlayQueueAsync,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},playbackBridge.ReorderQueueAsync);PlaybackQueueHost.Child=playbackSidebar.View;playbackBridge.HandoffCompleted+=playbackSidebar.RequestRefresh;SetPlaybackQueueVisible(settings.ShowPlaybackQueue,false);
+        playbackBridge=new(coordinator, log:store.Logger, diagnosticStep:LogHandoffStep);
+        playbackSidebar=new(this,PlaybackQueueHost,playbackBridge.ReadQueueAsync,token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),()=>_=ShowMusicLibraryAsync(),()=>playbackBridge.IsBusy,playbackBridge.PlayQueueAsync,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},playbackBridge.ReorderQueueAsync);PlaybackQueueHost.Child=playbackSidebar.View;playbackBridge.HandoffCompleted+=playbackSidebar.RequestRefresh;SetPlaybackQueueVisible(settings.ShowPlaybackQueue,false);
         ArtworkBorder.SizeChanged+=(_,_)=>ClipArtwork();Body.SizeChanged+=(_,_)=>ApplyPlaybackLayout();
         ArtworkMat.SizeChanged+=(_,_)=>ClipArtwork();
         overlay=new(this,vm,settings);
@@ -52,6 +64,14 @@ public partial class MainWindow : Window
         Loaded+=OnLoaded; Closing+=OnClosing; SizeChanged+=OnSize;
         SystemEvents.PowerModeChanged+=PowerModeChanged; SystemEvents.DisplaySettingsChanged+=DisplayChanged;
         LocationChanged+=(_,_)=> { if(IsLoaded && WindowState==WindowState.Normal) { var p=NativeWindow.Location(this); settings.MainLeft=p.Left; settings.MainTop=p.Top; } };
+    }
+    void LogHandoffStep(string operation, string step, long started, int? count)
+    {
+        if (store.Logger.VerboseEnabled)
+        {
+            string countField = count.HasValue ? $" count={count}" : "";
+            store.Logger.Debug("AppleMusic", $"operation={operation} step={step} elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}{countField}");
+        }
     }
     internal void SelectUiTheme(string id,bool persist=true)
     {
@@ -84,10 +104,7 @@ public partial class MainWindow : Window
     void CloseClicked(object sender,RoutedEventArgs e)=>Close();
     async void OnLoaded(object sender,RoutedEventArgs e)
     {
-        var assembly = typeof(MainWindow).Assembly;
-        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version ?? assembly.GetName().Version?.ToString() ?? "unknown";
-        store.Logger.LogStartup(version, AutomaticLyricsMatcher.PolicyVersion, store.Logger.VerboseEnabled);
+        store.Logger.LogStartup(AppVersion, AutomaticLyricsMatcher.PolicyVersion, settings.VerboseDiagnostics);
         NativeWindow.Place(this,settings.MainLeft,settings.MainTop);
         var startupArgs=Environment.GetCommandLineArgs();int uiArg=Array.IndexOf(startupArgs,"--verify-ui");
         int nativeArg=Array.IndexOf(startupArgs,"--verify-native-library-playback");

@@ -34,7 +34,10 @@ internal static partial class AppleMusicLibraryHandoff
                 bounded.Token.ThrowIfCancellationRequested();
                 try{return Select(song,album,bounded.Token,trace,insertNext,context);}
                 catch(Exception ex) when(!context.CommandAttempted && ex is (InvalidOperationException or COMException or FlaUI.Core.Exceptions.FlaUIException))
-                {trace?.Invoke("nativeReadinessRetry",new{error=ex.GetType().Name});bounded.Token.WaitHandle.WaitOne(200);}
+                {
+                    context.ReportStep("nativeReadinessRetry");
+                    trace?.Invoke("nativeReadinessRetry",new{error=ex.GetType().Name});bounded.Token.WaitHandle.WaitOne(200);
+                }
             }
         },bounded.Token);
         try{return await worker.WaitAsync(TimeSpan.FromSeconds(seconds+1),token);}
@@ -60,6 +63,7 @@ internal static partial class AppleMusicLibraryHandoff
             if(process is null)return UiText.T("请先打开并登录 Apple Music，浮光即可从音乐库选歌。");
             context.Capture(process,token);nint handle=process.MainWindowHandle;bool minimized=context.Window?.WasMinimized==true;
             trace?.Invoke("window",new{process.Id,minimized});
+            context.ReportStep(minimized ? "windowOriginallyMinimized" : "windowOriginallyVisible");
             if(WaitForNative(()=>!IsIconic(handle)?context:null,TimeSpan.FromSeconds(15),token) is null)return UiText.T("Apple Music 的窗口尚未响应，请稍后重试。");
             {
                 using var automation=new UIA3Automation{ConnectionTimeout=TimeSpan.FromSeconds(1),TransactionTimeout=TimeSpan.FromSeconds(3)};var root=automation.FromHandle(handle);
@@ -73,6 +77,7 @@ internal static partial class AppleMusicLibraryHandoff
                     navigation=ready?.Properties.AutomationId.ValueOrDefault=="Sidebar_Header_Library"?ExpandLibrarySongsNavigation(root,token,trace):ready;
                 }
                 if(navigation is null)return UiText.T("当前 Apple Music 版本没有提供可用的歌曲列表，请打开资料库后重试。");
+                context.ReportStep("songsNavigationReady");
                 trace?.Invoke("navigation",new{name=Name(navigation),type=navigation.ControlType.ToString()});
                 if(navigation.Patterns.SelectionItem.IsSupported)navigation.Patterns.SelectionItem.Pattern.Select();
                 else if(navigation.Patterns.Invoke.IsSupported)navigation.Patterns.Invoke.Pattern.Invoke();
@@ -90,6 +95,7 @@ internal static partial class AppleMusicLibraryHandoff
                     if(trace is not null)trace("filterOpenedState",Inspect());
                 }
                 if(filterText?.Patterns.Value.IsSupported!=true)return UiText.T("Apple Music 的本地歌曲筛选暂不可用。");
+                context.ReportStep("libraryFilterReady");
                 trace?.Invoke("filterText",new{name=Name(filterText),id=filterText.Properties.AutomationId.ValueOrDefault});
                 string previousFilter=filterText.Patterns.Value.Pattern.Value.Value;
                 token.ThrowIfCancellationRequested();filterText.Patterns.Value.Pattern.SetValue(song.Title);
@@ -113,6 +119,7 @@ internal static partial class AppleMusicLibraryHandoff
                             trace?.Invoke("rowMetadata",names);
                             if(MusicLibraryPlayback.NamesMatch(song.Track,names))candidates.Add(row);
                         }
+                        context.ReportStep("matchingRows", candidates.Count);
                         if(candidates.Count==1 && FindReadySongAction(candidates[0]) is not null)return InvokePlay(automation,root,candidates[0],song.Title,process.Id,token,trace,album,insertNext,context);
                         if(candidates.Count>1)return UiText.T("找到多个相同录音信息的结果，未自动切换；请在 Apple Music 确认版本。");
                     }
@@ -186,7 +193,13 @@ internal static partial class AppleMusicLibraryHandoff
             {
                 bool requested=insertNext?MusicPlaybackQueue.IsPlayNextCommand(Name(command)):album is null?MusicLibraryPlayback.IsPlayCommand(Name(command),title):NativeMusicLabels.IsShowAlbumInLibrary(Name(command));
                 if(requested && command.Patterns.Invoke.IsSupported)
-                {token.ThrowIfCancellationRequested();if(stillValid?.Invoke()==false)return UiText.T("原生歌单位置或焦点已变化，未发送播放命令。");if(album is null)context.CommandAttempted=true;command.Patterns.Invoke.Pattern.Invoke();invoked=true;return album is null?null:InvokeAlbumPlay(automation,root,album,token,trace,context);}
+                {
+                    token.ThrowIfCancellationRequested();if(stillValid?.Invoke()==false)return UiText.T("原生歌单位置或焦点已变化，未发送播放命令。");
+                    if(album is null)context.CommandAttempted=true;
+                    command.Patterns.Invoke.Pattern.Invoke();invoked=true;
+                    context.ReportStep(insertNext ? "playNextInvoked" : album is null ? "songPlayInvoked" : "albumNavigationInvoked");
+                    return album is null?null:InvokeAlbumPlay(automation,root,album,token,trace,context);
+                }
             }
             if(token.WaitHandle.WaitOne(120))token.ThrowIfCancellationRequested();
         }
