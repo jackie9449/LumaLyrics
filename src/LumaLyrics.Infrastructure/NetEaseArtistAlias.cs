@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using LumaLyrics.Core;
 
@@ -37,7 +36,7 @@ public sealed record NetEaseArtistAliasEvidence(long SourceAlbumId, long SourceS
         return matchedAlias && localNames.IsSubsetOf(covered);
     }
 
-    static HashSet<string> SplitCredits(string value) => MatchRules.ArtistSeparator().Split(value)
+    internal static HashSet<string> SplitCredits(string value) => MatchRules.SplitArtistCredits(value)
         .Select(MatchRules.Normalize).Where(name => name.Length > 0).ToHashSet();
 
     internal static bool RecordingFits(Track local, LyricsCandidate candidate)
@@ -104,12 +103,14 @@ public sealed partial class NetEaseTranslationProvider
 
     static bool CrossScriptArtists(string first, string second)
     {
-        static bool Latin(string name) => name.Any(MatchRules.IsLatinLetter)
-            && !TranslationAlignment.ContainsHan(name) && !JapaneseKana.HasKana(name);
-        first = first.Normalize(NormalizationForm.FormKC);
-        second = second.Normalize(NormalizationForm.FormKC);
-        return Latin(first) && TranslationAlignment.ContainsHan(second)
-            || Latin(second) && TranslationAlignment.ContainsHan(first);
+        static bool HanOrKana(string name) => TranslationAlignment.ContainsHan(name) || JapaneseKana.HasKana(name);
+        static bool Latin(string name) => name.Any(MatchRules.IsLatinLetter) && !HanOrKana(name);
+        var left = NetEaseArtistAliasEvidence.SplitCredits(first);
+        var right = NetEaseArtistAliasEvidence.SplitCredits(second);
+        var shared = left.Intersect(right).ToArray();
+        left.ExceptWith(shared);
+        right.ExceptWith(shared);
+        return left.Any(Latin) && right.Any(HanOrKana) || right.Any(Latin) && left.Any(HanOrKana);
     }
 
     static bool CouldUseAlias(Track track, CatalogSong song) => song.AlbumId is > 0

@@ -11,13 +11,18 @@ public static partial class MatchRules
     const string AlbumEditionLabel = RemasterLabel
         + @"|[0-9]+(?:st|nd|rd|th)\s+anniversary(?:\s*/\s*deluxe)?|deluxe(?:\s+(?:edition|version))?|(?:special|expanded)\s+edition|super\s+deluxe(?:\s+edition)?";
     const string TitleRemasterLabel = "(?:" + RemasterLabel + "|リマスター|rimasutā|rimasuta)";
+    const string FeatureMarker = @"(?:feat(?:uring)?|ft)(?:\.\s*|\s+)";
+    const string BracketedFeatureMarker = @"(?:" + FeatureMarker + @"|(?:feat|ft)(?=[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}]))";
+    const string OutsideCreditNote = @"(?![^()\[\]]*[)\]])";
 
     [GeneratedRegex(@"[\p{P}\p{Z}\s]+")]
     private static partial Regex Punctuation();
     [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)]
     private static partial Regex Version();
-    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s*[,&;/、×✕]\s*", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\b" + FeatureMarker + @"|\s*[,&;/、×✕]\s*)" + OutsideCreditNote, LabelOptions)]
     public static partial Regex ArtistSeparator();
+    [GeneratedRegex(@"[(\[]\s*" + BracketedFeatureMarker + @"(?<guests>[^()\[\]]+)[)\]]", LabelOptions)]
+    private static partial Regex BracketedArtistCredit();
     [GeneratedRegex(@"(?:[\(\[【]|[\s-])\s*(ライブ|ライヴ|raibu|リミックス|rimikkusu|アコースティック|akōsutikku|akosutikku|インストゥルメンタル|insutorumentaru)(?=\s|[\)\]】]|$)", RegexOptions.IgnoreCase)]
     private static partial Regex JapaneseVersion();
     [GeneratedRegex(@"\s+[-–—]\s*(EP|Single)\s*$", RegexOptions.IgnoreCase)]
@@ -145,12 +150,26 @@ public static partial class MatchRules
     static bool ArtistReadingMatches(string left,string right)
         =>(JapaneseKana.HasKana(left) || JapaneseKana.HasKana(right)) && ArtistCreditsCover(left,right,0);
 
+    public static string[] SplitArtistCredits(string value) => SplitArtistCredits(value, ArtistSeparator());
+
+    static string[] SplitArtistCredits(string value, Regex separator)
+    {
+        var featured = new List<string>();
+        string main = BracketedArtistCredit().Replace(value.Normalize(NormalizationForm.FormKC), credit =>
+        {
+            featured.Add(credit.Groups["guests"].Value);
+            return " ";
+        });
+        return featured.Prepend(main).SelectMany(group => separator.Split(group))
+            .Select(name => name.Trim()).Where(name => name.Length > 0).ToArray();
+    }
+
     public static bool ArtistCreditsCover(string expected,string actual,int maximumAdditional)
     {
         if(JapaneseKana.SameReading(expected,actual))return true;
-        var first=ArtistSeparator().Split(expected).Select(Normalize).Where(name=>name.Length>0).Distinct().ToArray();
-        var remaining=ArtistSeparator().Split(actual).Select(Normalize).Where(name=>name.Length>0).Distinct().ToList();
-        if(first.Length==0 || first.Length>remaining.Count || remaining.Count-first.Length>maximumAdditional)return false;
+        var first=CreditKeys(SplitArtistCredits(expected));
+        var remaining=CreditKeys(SplitArtistCredits(actual));
+        if(first.Count==0 || first.Count>remaining.Count || remaining.Count-first.Count>maximumAdditional)return false;
         var readings=new List<string>();
         foreach(string artist in first)
         {
@@ -207,8 +226,8 @@ public static partial class MatchRules
                 titleMatch = CompareAlbumExtractTitle(source, track, sameAlbumAndCloseDuration);
         }
 
-        bool artistExact = (Normalize(track.Artist) == Normalize(source.Artist) ||
-            string.Join("|",ArtistSeparator().Split(track.Artist).Select(Normalize).Where(x=>x.Length>0).Order())==string.Join("|",ArtistSeparator().Split(source.Artist).Select(Normalize).Where(x=>x.Length>0).Order())) && !string.IsNullOrWhiteSpace(track.Artist);
+        bool artistExact = !string.IsNullOrWhiteSpace(track.Artist) && (Normalize(track.Artist) == Normalize(source.Artist)
+            || CreditKeys(SplitArtistCredits(track.Artist)).SetEquals(CreditKeys(SplitArtistCredits(source.Artist))));
         bool titleReading = titleMatch == NameMatch.JapaneseReading;
         bool artistReading = !artistExact && ArtistReadingMatches(track.Artist, source.Artist);
         bool albumReading = albumMatch == NameMatch.JapaneseReading;

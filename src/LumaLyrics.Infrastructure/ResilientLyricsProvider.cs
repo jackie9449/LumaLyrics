@@ -132,6 +132,8 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
             {
                 found.AddRange(expanded[i]);
                 if(expanded[i] is not LyricsLookupResult result)continue;
+                if(!expansions[i].Primary && result.TranslationCandidates is {Count:>0} extra)
+                    translationCandidates=(translationCandidates??[]).Concat(extra).DistinctBy(candidate=>candidate.Id).ToArray();
                 if(result.UnavailableSources.Count>0)
                 {
                     unavailable.AddRange(result.UnavailableSources);
@@ -148,9 +150,9 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         if(selected is not null)ForgetEmptySources();
         else
         {
-            // A partial response can still carry a checked static original.
+            // Keep partial suggestions and their source diagnostics available for review.
             if((skipPrimary && secondaryUnavailable || skipSecondary && primaryUnavailable)
-                && AutomaticLyricsMatcher.SelectStatic(track,lookupResult) is null)throw SourcesUnavailable();
+                && lookupResult.Count==0)throw SourcesUnavailable();
             if(!bypassSessionCache)
             {
                 bool primaryCleanEmpty=!skipPrimary && !primaryUnavailable;

@@ -13,6 +13,35 @@ public class NetEaseRecordingTests
     [InlineData("Singer B & Composer & Singer A","Own album",183000,false)]
     public void ExtraCreditsRequireSameTitleAlbumAndPreciseDuration(string artist,string album,double duration,bool accepted)
     {Assert.Equal(accepted,NetEaseTranslationProvider.RecordingMatches(Local,Local with{Artist=artist,Album=album,DurationMs=duration}));}
+
+    [Theory]
+    [InlineData(.80, true, "Own album", 183000, true)]
+    [InlineData(.7999999999, true, "Own album", 183000, true)]
+    [InlineData(.82, true, "Own album", 183000, true)]
+    [InlineData(.88, true, "Other album", 182000, true)]
+    [InlineData(.82, true, "Other album", 182001, false)]
+    [InlineData(.82, false, "Own album", 183000, false)]
+    [InlineData(.799, true, "Own album", 183000, false)]
+    public void ScoredRecordingRequiresEligibilityAndAlbumOrCloseDuration(double score, bool eligible,
+        string album, double duration, bool accepted)
+    {
+        // Core checks partial credits within one second. Supply scores directly to exercise the provider's cutoff.
+        var candidate = new LyricsCandidate(91, Local with { Album = album, DurationMs = duration }, null, null, false);
+        Assert.Equal(accepted, NetEaseTranslationProvider.ScoreConfirmsRecording(Local, new(candidate, score, eligible, "")));
+    }
+
+    [Fact]
+    public void ConflictingAlbumAndLongerDurationRejectAnOtherwiseEligibleRecording()
+    {
+        var source = Local with { Album = "Other album", DurationMs = 182001 };
+        var score = MatchRules.Score(Local, new(91, source, null, null, false));
+        Assert.True(score.Eligible);
+        Assert.Equal(.80, score.Score, 8);
+        Assert.False(NetEaseTranslationProvider.RecordingMatches(Local, source));
+        Assert.True(NetEaseTranslationProvider.RecordingMatches(Local, source with { DurationMs = 182000 }));
+        Assert.True(NetEaseTranslationProvider.RecordingMatches(Local, source with { Album = Local.Album }));
+    }
+
     sealed class Handler(string lyric,bool noLyric=false,string? artist=null):HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)

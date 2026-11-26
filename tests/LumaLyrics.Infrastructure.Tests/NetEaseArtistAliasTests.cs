@@ -101,6 +101,70 @@ public sealed class NetEaseArtistAliasTests
         Assert.Equal(["/api/search/get", $"/api/album/{AlbumId}", $"/api/album/{AlbumId + 1}"], http.Paths.ToArray());
     }
 
+    [Theory]
+    [InlineData(Name, "合成來賓七", Alias + "(feat.合成來賓七)")]
+    [InlineData("テストカシュゼロ", null, Alias)]
+    public async Task OfficialAliasConfirmsUnmatchedCreditsAcrossScripts(string name, string? guest, string artist)
+    {
+        var local = Local(0) with { Artist = artist };
+        var http = new AlbumFixture(false, "artist", sourceName: name, guest: guest);
+        using var provider = new NetEaseTranslationProvider(http, TimeSpan.Zero);
+        var match = Assert.Single(await provider.LookupAsync(local, default));
+        var original = match.OriginalCandidateFor(local);
+        Assert.NotNull(match.ArtistAliasEvidence);
+        Assert.Equal(local.Artist, original.Track.Artist);
+        Assert.Same(original, AutomaticLyricsMatcher.Select(local, [original])?.Candidate);
+        Assert.False(NetEaseTranslationProvider.RecordingMatches(local with { Album = "Other fixture album" }, match));
+        Assert.False(NetEaseTranslationProvider.RecordingMatches(local with { DurationMs = 123001 }, match));
+        Assert.False(NetEaseTranslationProvider.RecordingMatches(local with { Artist = "Unlisted fixture singer" }, match));
+        Assert.Equal(["/api/search/get", $"/api/album/{AlbumId}", "/api/song/lyric"], http.Paths.ToArray());
+    }
+
+    [Theory]
+    [InlineData("Singer A", "Singer B", "合成來賓七")]
+    [InlineData("合成甲", "合成乙", "Shared fixture guest")]
+    public async Task SharedCreditsCannotTriggerAnAliasProbe(string localName, string sourceName, string guest)
+    {
+        var http = new AlbumFixture(false, "artist", sourceName: sourceName, guest: guest);
+        using var provider = new NetEaseTranslationProvider(http, TimeSpan.Zero);
+        Assert.Empty(await provider.LookupAsync(Local(0) with { Artist = localName + " & " + guest }, default));
+        Assert.Equal(["/api/search/get"], http.Paths.ToArray());
+    }
+
+    [Theory]
+    [InlineData("artist", true)]
+    [InlineData("search only", false)]
+    public async Task ExpandedTitleOnlyHitRequiresAnOfficialAlbumArtistAlias(string aliasLocation, bool verified)
+    {
+        var local = Local(0);
+        const string translated = "[00:02]合成译文甲\n[00:38]合成译文乙\n[01:29]合成译文丙";
+        var http = new AlbumFixture(false, aliasLocation, onlyKeyword: local.Title, translation: translated);
+        using var provider = new ResilientLyricsProvider(new EmptyPrimary(), new NetEaseTranslationProvider(http, TimeSpan.Zero));
+        var found = await provider.CompleteLookupAsync(local, null, default);
+        string[] expected = ["/api/search/get", "/api/search/get", $"/api/album/{AlbumId}"];
+        Assert.NotNull(found.TranslationCandidates);
+        if (verified)
+        {
+            var original = Assert.Single(found);
+            var recording = Assert.Single(found.TranslationCandidates);
+            Assert.True(NetEaseTranslationProvider.RecordingMatches(local, recording));
+            Assert.Equal(original, recording.OriginalCandidateFor(local));
+            Assert.Equal(translated, recording.Translated);
+            var saved = Assert.IsType<NetEaseOriginal>(JsonSerializer.Deserialize<NetEaseOriginal>(original.RawJson));
+            Assert.Equal(Source(0), saved.ArtistAliasEvidence?.Source);
+            Assert.True(LibraryPrefetcher.QualityOf(Binding(saved), local));
+            Assert.Equal(local.Artist, original.Track.Artist);
+            Assert.Same(original, AutomaticLyricsMatcher.Select(local, found)?.Candidate);
+            expected = [.. expected, "/api/song/lyric"];
+        }
+        else
+        {
+            Assert.Empty(found);
+            Assert.Empty(found.TranslationCandidates);
+        }
+        Assert.Equal(expected, http.Paths.ToArray());
+    }
+
     [Fact]
     public async Task SingleSongReleaseReusesCreditsAndLogsOnlyTheRouteAndAssessment()
     {
@@ -188,7 +252,14 @@ public sealed class NetEaseArtistAliasTests
         Assert.False(LibraryPrefetcher.QualityOf(binding, Local(0)));
     }
 
-    sealed class AlbumFixture(bool v1, string aliasLocation, int size = 2) : HttpMessageHandler
+    sealed class EmptyPrimary : ILyricsProvider
+    {
+        public Task<IReadOnlyList<LyricsCandidate>> LookupAsync(Track track, CancellationToken token)
+            => Task.FromResult<IReadOnlyList<LyricsCandidate>>([]);
+    }
+
+    sealed class AlbumFixture(bool v1, string aliasLocation, int size = 2, string sourceName = Name,
+        string? guest = null, string? onlyKeyword = null, string translation = "") : HttpMessageHandler
     {
         public List<string> Paths { get; } = [];
 
@@ -196,7 +267,7 @@ public sealed class NetEaseArtistAliasTests
         {
             bool other = location == "artist" && aliasLocation == "other album artist";
             bool namesake = location == "artist" && aliasLocation == "namesake";
-            return new { id = other || namesake ? 730002 : 730001, name = other ? "合成替身" : Name,
+            return new { id = other || namesake ? 730002 : 730001, name = other ? "合成替身" : sourceName,
                 alias = location == aliasLocation || other || namesake ? new[] { Alias } : [] };
         }
 
@@ -204,6 +275,7 @@ public sealed class NetEaseArtistAliasTests
         {
             var track = Source(index);
             var artists = new[] { Credit(detail ? "song" : "search only") };
+            if (guest is not null) artists = [.. artists, new { id = 730003, name = guest }];
             var album = new { id = albumId, name = track.Album };
             if (v1 && detail) return new { id = FirstId + index, name = track.Title, ar = artists, al = album, dt = track.DurationMs };
             return new { id = FirstId + index, name = track.Title, artists, album, duration = track.DurationMs };
@@ -219,9 +291,11 @@ public sealed class NetEaseArtistAliasTests
                 var songs = aliasLocation == "many albums"
                     ? new[] { AlbumId, AlbumId, AlbumId + 1, AlbumId + 2 }.Select(id => Song(0, false, id)).ToArray()
                     : [Song(0, false)];
+                if (onlyKeyword is not null && !request.RequestUri.Query.StartsWith("?s=" + Uri.EscapeDataString(onlyKeyword) + "&", StringComparison.Ordinal))
+                    songs = [];
                 body = new { code = 200, result = new { songs } };
             }
-            else if (path == "/api/song/lyric") body = new { code = 200, lrc = new { lyric = Original } };
+            else if (path == "/api/song/lyric") body = new { code = 200, lrc = new { lyric = Original }, tlyric = new { lyric = translation } };
             else if (aliasLocation == "many albums") body = new { code = 404 };
             else if (path == $"/api/album/{AlbumId}" && v1)
                 body = aliasLocation == "incomplete primary"

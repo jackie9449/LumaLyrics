@@ -15,8 +15,9 @@ public sealed partial class NetEaseTranslationProvider
         var catalogStatus=LyricsCatalogStatus.None;
         // Ordinary NetEase lookup already tried the kana keyword variant if needed.
         var queries=automatic?AutomaticLyricsSearch.Queries(query,includeKana:false):ManualLyricsSearch.Queries(query);
-        var originalQuery=automatic?ManualLyricsSearch.Queries(query,includeKana:false).FirstOrDefault()?.Text:null;
+        var originalQuery=automatic?ManualLyricsSearch.StructuredQuery(query).Text:null;
         var knownIds=known.Where(c=>c.ProviderName=="NetEase").Select(c=>c.Id).ToHashSet();
+        var cache=Volatile.Read(ref sessionCache);
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
@@ -35,10 +36,20 @@ public sealed partial class NetEaseTranslationProvider
             }
             // Manual suggestions may have incomplete/different metadata. Automatic
             // fallback must verify the recording before spending a lyric request.
-            var eligible=catalog.Where(song=>!automatic || !knownIds.Contains(song.Candidate.Id) && RecordingMatches(query,song.Candidate))
+            var newSongs=automatic?catalog.Where(song=>!knownIds.Contains(song.Candidate.Id)).ToList():catalog;
+            var eligible=newSongs.Where(song=>!automatic || RecordingMatches(query,song.Candidate))
                 .DistinctBy(song=>song.Candidate.Id).ToDictionary(song=>song.Candidate.Id);
-            if(automatic && catalog.Any(song=>!knownIds.Contains(song.Candidate.Id)) && eligible.Count==0)
+            if(automatic && newSongs.Count>0 && eligible.Count==0)
+            {
                 catalogStatus=LyricsCatalogStatus.Unconfirmed;
+                var albumKey=AppleReleaseCatalog.AlbumKey(query.Artist,query.Album);
+                if(albumKey.Artist.Length>0 && albumKey.Album.Length>0)
+                {
+                    var verified=await FindArtistAliasesAsync(cache,albumKey,query,newSongs,budget.Token);
+                    foreach(var song in verified)eligible.TryAdd(song.Candidate.Id,song);
+                    if(eligible.Count>0)catalogStatus=LyricsCatalogStatus.None;
+                }
+            }
             foreach(var item in ManualLyricsSearch.Rank(query,eligible.Values.Select(song=>song.Candidate)).Take(automatic?3:8))
             {
                 try
@@ -83,7 +94,8 @@ public sealed partial class NetEaseTranslationProvider
         catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or JsonException or InvalidOperationException)
         {unavailable.Add(ManualLyricsSearch.Unavailable("NetEase",ex));}
         token.ThrowIfCancellationRequested();
-        return new LyricsLookupResult(ManualLyricsSearch.Candidates(query,found.Select(ToCandidate)),unavailable,catalogStatus:catalogStatus);
+        return new LyricsLookupResult(ManualLyricsSearch.Candidates(query,found.Select(ToCandidate)),unavailable,
+            automatic?found:null,catalogStatus);
 
         LyricsCandidate ToCandidate(TranslationCandidate lyrics)
         {

@@ -17,23 +17,30 @@ public sealed record ManualLyricsQuery(string Title,string Artist,bool Keywords=
 // Query cleanup and ranking improve discovery; they never establish recording identity.
 public static partial class ManualLyricsSearch
 {
-    [GeneratedRegex(@"\([^)]*\)|\[[^\]]*\]|【[^】]*】")]private static partial Regex Brackets();
-    [GeneratedRegex(@"\s+(?:feat(?:uring)?|ft)\.?\s+.*$",RegexOptions.IgnoreCase)]private static partial Regex Featured();
+    [GeneratedRegex(@"\((?!\s*CV\s*:)[^)]*\)|\[(?!\s*CV\s*:)[^\]]*\]|【[^】]*】",RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]private static partial Regex Brackets();
+    [GeneratedRegex(@"\s+(?:feat(?:uring)?|ft)(?:\.\s*|\s+)[^()\[\]]+\z",RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]private static partial Regex Featured();
     [GeneratedRegex(@"\s*(?:原声|原聲|原唱|官方音源)\s*$")]private static partial Regex ArtistLabel();
-    [GeneratedRegex(@"\s*[,&;/、]\s*|\s+(?:feat(?:uring)?|ft)\.?\s+",RegexOptions.IgnoreCase)]private static partial Regex ArtistSeparator();
     [GeneratedRegex(@"\s+")]private static partial Regex Spaces();
     static string Text(string value)=>Spaces().Replace(value.Normalize(NormalizationForm.FormKC)," ").Trim();
     public static string CleanTitle(string title)
     {
-        var original=Text(title);var cleaned=Featured().Replace(Brackets().Replace(original," "),"").Trim();
-        return cleaned.Length>0?Text(cleaned):original;
+        var original=Text(title);
+        var cleaned=Text(Featured().Replace(Brackets().Replace(original," "),""));
+        return cleaned.Length>0?cleaned:original;
     }
-    public static string CleanArtist(string artist)=>ArtistLabel().Replace(ArtistSeparator().Split(Brackets().Replace(Text(artist)," "))[0],"").Trim();
+    public static string CleanArtist(string artist)
+    {
+        string first=MatchRules.SplitArtistCredits(Text(artist)).FirstOrDefault() ?? "";
+        return Text(ArtistLabel().Replace(Brackets().Replace(first," "),""));
+    }
+    internal static ManualLyricsQuery StructuredQuery(Track track)=>new(Text(track.Title),Text(track.Artist));
     public static IReadOnlyList<ManualLyricsQuery> Queries(Track input,bool includeKana=true)
     {
-        var track=TrackMetadata.FromAppleSession(input);var title=Text(track.Title);var artist=Text(track.Artist);
-        if(title.Length==0)return [];
-        var queries=new List<ManualLyricsQuery>{new(title,artist),new(CleanTitle(title),CleanArtist(artist),true),new(CleanTitle(title),"")};
+        var track=TrackMetadata.FromAppleSession(input);
+        var primary=StructuredQuery(track);
+        if(primary.Title.Length==0)return [];
+        var title=CleanTitle(primary.Title);
+        var queries=new List<ManualLyricsQuery>{primary,new(title,CleanArtist(primary.Artist),true),new(title,"")};
         if(includeKana && KanaQuery(track) is {} kana)queries.Add(kana);
         return queries.Distinct().ToArray();
     }

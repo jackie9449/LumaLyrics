@@ -156,6 +156,63 @@ public sealed class AutomaticLyricsSearchTests
     static HttpResponseMessage Json(object data)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(data))};
 
     [Theory]
+    [InlineData("Own song", "Singer A")]
+    [InlineData("Ｏｗｎ  song", "Singer  Ａ")]
+    public async Task AutomaticExpansionSkipsThePrimaryStructuredQuery(string title, string artist)
+    {
+        var recording = new Track(title, artist, "Own album", 120000);
+        var urls = new List<string>();
+        using var provider = new ResilientLyricsProvider(new LrclibProvider(new Handler(request =>
+        {
+            var uri = request.RequestUri!;
+            urls.Add(uri.PathAndQuery);
+            return uri.AbsolutePath.EndsWith("/get", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.NotFound) : Json(Array.Empty<object>());
+        }), minimumInterval: TimeSpan.Zero), new Secondary());
+
+        await provider.LookupAsync(recording, default);
+        string fields = $"track_name={Uri.EscapeDataString(title)}&artist_name={Uri.EscapeDataString(artist)}";
+        Assert.Equal(new[]
+        {
+            $"/api/get?{fields}&album_name=Own%20album&duration=120",
+            $"/api/search?{fields}",
+            "/api/search?q=Own%20song%20Singer%20A",
+            "/api/search?track_name=Own%20song"
+        }, urls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpandedPrimaryKeepsPartialHitsAndDiagnosticsOnLaterTransportFailure(bool timeout)
+    {
+        var recording = new Track("Own song", "Singer A", "Own album", 120000);
+        var secondary = new Secondary();
+        using var provider = new ResilientLyricsProvider(new LrclibProvider(new Handler(request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/get", StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (uri.Query.Contains("artist_name=")) return Json(Array.Empty<object>());
+            if (uri.Query.StartsWith("?q=", StringComparison.Ordinal))
+                return Json(new[] { new { id = 7, trackName = recording.Title, artistName = "Singer B",
+                    duration = 120, plainLyrics = "Synthetic first line.\nSynthetic second line." } });
+            if (timeout) throw new TaskCanceledException("Synthetic request timeout.");
+            throw new IOException("Synthetic transport failure.");
+        }), minimumInterval: TimeSpan.Zero), secondary);
+
+        // The second lookup reuses the secondary source's empty result.
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var result = Assert.IsType<LyricsLookupResult>(await provider.LookupAsync(recording, default));
+            Assert.Equal(7, Assert.Single(result).Id);
+            Assert.Contains("LRCLIB", Assert.Single(result.UnavailableSources));
+            Assert.Null(AutomaticLyricsMatcher.SelectStatic(recording, result));
+        }
+        Assert.Equal(1, secondary.ExpandedCalls);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PrimarySupplementarySearchIsBoundedAndPreservesSourceProvenance(bool twoPasses)

@@ -18,5 +18,10 @@ public static class AutomaticLyricsSearch
     // The ordinary lookup already searched the original fields. Supplementary
     // query cleanup improves discovery only; acceptance still uses the real track.
     public static IReadOnlyList<ManualLyricsQuery> Queries(Track track,bool includeKana=true)
-        =>CanExpand(track)?ManualLyricsSearch.Queries(track,includeKana).Skip(1).ToArray():[];
+    {
+        track=TrackMetadata.FromAppleSession(track);
+        if(!CanExpand(track))return [];
+        var primary=ManualLyricsSearch.StructuredQuery(track);
+        return ManualLyricsSearch.Queries(track,includeKana).Where(query=>query!=primary).ToArray();
+    }
 }

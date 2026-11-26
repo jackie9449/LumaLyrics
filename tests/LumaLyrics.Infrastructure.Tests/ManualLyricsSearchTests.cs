@@ -12,6 +12,28 @@ public sealed class ManualLyricsSearchTests
     static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))};
     static readonly Track query=new("原创归途","浮光原声","",null);
 
+    [Theory]
+    [InlineData("Own song (feat.Singer B)", "Singer A(feat.Singer B)")]
+    [InlineData("Own song ft.Singer B", "Singer A ft.Singer B")]
+    [InlineData("Own song[ft. Singer B]", "Singer A(ft. Singer B)")]
+    public void CompactFeaturedCreditsProduceCleanQueries(string title, string artist)
+    {
+        var track = new Track(title, artist, "Own album", 180000);
+        var queries = ManualLyricsSearch.Queries(track, includeKana: false);
+        Assert.Contains(new ManualLyricsQuery(title, artist), queries);
+        Assert.Contains(new ManualLyricsQuery("Own song", "Singer A", Keywords: true), queries);
+    }
+
+    [Theory]
+    [InlineData("Own Features Fixture")]
+    [InlineData("Own Left Fixture")]
+    [InlineData("Singer A (CV: Singer B & Singer C)")]
+    public void QueryCleanupPreservesWordsAndRoleNotes(string name)
+    {
+        Assert.Equal(name, ManualLyricsSearch.CleanTitle(name));
+        Assert.Equal(name, ManualLyricsSearch.CleanArtist(name));
+    }
+
     [Fact]
     public async Task ManualSecondarySearchFindsLyricsWithoutDurationOrExactArtist()
     {

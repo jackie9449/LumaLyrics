@@ -154,7 +154,10 @@ internal sealed class LyricsDiagnosisSnapshot
             bool validSynced = binding is { Manual: false, Plain: false, Instrumental: false }
                 && recording.Any(row => row.State != "Manual" && !(row.State == "Cached" && row.Kind == "Synced"))
                 && LibraryPrefetcher.QualityOf(binding, track);
-            groups.Add(recording.Select(row => new DiagnosisRecording(row.Track, Classify(row, binding, validSynced), row.Detail))
+            bool validInstrumental = binding is { Manual: false, Plain: false, Instrumental: true }
+                && recording.Any(row => row.State != "Manual" && !(row.State == "Cached" && row.Kind == "Instrumental"))
+                && LibraryPrefetcher.QualityOf(binding, track);
+            groups.Add(recording.Select(row => new DiagnosisRecording(row.Track, Classify(row, binding, validSynced, validInstrumental), row.Detail))
                 .OrderBy(row => row.Category).ToArray());
         }
         return new(groups);
@@ -162,11 +165,11 @@ internal sealed class LyricsDiagnosisSnapshot
 
     static string Text(SqliteDataReader reader, int column) => reader.IsDBNull(column) ? "" : reader.GetString(column);
 
-    static DiagnosisStatus Classify(LibraryRow row, LyricsBinding? binding, bool validSynced)
+    static DiagnosisStatus Classify(LibraryRow row, LyricsBinding? binding, bool validSynced, bool validInstrumental)
     {
         if (row.State == "Manual" || binding?.Manual == true) return DiagnosisStatus.Manual;
         if (row.State == "Cached" && row.Kind == "Synced" || validSynced) return DiagnosisStatus.TimedBound;
-        if (row.State == "Cached" && row.Kind == "Instrumental") return DiagnosisStatus.Instrumental;
+        if (row.State == "Cached" && row.Kind == "Instrumental" || validInstrumental) return DiagnosisStatus.Instrumental;
         if (binding is { Plain: true, Instrumental: false }) return DiagnosisStatus.StaticBound;
         return row.State switch
         {

@@ -9,13 +9,13 @@ public static partial class MatchRules
     const string OriginalCastLabel = @"Original\s+(?:(?<year>[0-9]{4})\s+)?(?<location>[\p{L}\p{M}.'’ -]+?)\s+Cast(?:\s+Recording)?";
 
     // Use explicit separators for partial credits and preserve names with unspaced slashes.
-    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\.?\s+|\s+/\s+|\s*[×✕]\s*|[,;&、]", LabelOptions)]
+    [GeneratedRegex(@"(?:\b" + FeatureMarker + @"|\s+/\s+|[×✕,;&、])" + OutsideCreditNote, LabelOptions)]
     private static partial Regex ExplicitCreditSeparator();
-    [GeneratedRegex(@"^(?<title>.+?)\s*[\(\[]\s*(?:feat(?:uring)?\.?|ft\.?|with)\s+(?<artist>[^()\[\]]+)[\)\]]\s*$", LabelOptions)]
+    [GeneratedRegex(@"[(\[]\s*(?:" + BracketedFeatureMarker + @"|with\s+)(?<artist>[^()\[\]]+)[)\]]", LabelOptions)]
     private static partial Regex BracketedTitleCredit();
-    [GeneratedRegex(@"^(?<title>.+?)\s+(?:feat(?:uring)?\.?|ft\.?)\s+(?<artist>.+?)\s*$", LabelOptions)]
+    [GeneratedRegex(@"\s+" + FeatureMarker + @"(?<artist>[^()\[\]]+?)(?=\s+[-–—]|\z)" + OutsideCreditNote, LabelOptions)]
     private static partial Regex TrailingTitleCredit();
-    [GeneratedRegex(@"\s+and\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\s+and\s+" + OutsideCreditNote, LabelOptions)]
     private static partial Regex CreditConjunction();
     [GeneratedRegex(@"^(?<show>.+)\s+[\(\[]?" + OriginalCastLabel + @"[\)\]]?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -25,15 +25,20 @@ public static partial class MatchRules
 
     static Track WithTitleCredit(Track track)
     {
-        var credit = BracketedTitleCredit().Match(track.Title);
-        if (!credit.Success)
-            credit = TrailingTitleCredit().Match(track.Title);
-        if (!credit.Success)
-            return track;
+        var artists = new List<string> { track.Artist };
+        string MoveCredit(Match credit)
+        {
+            string guest = credit.Groups["artist"].Value.Trim();
+            if (Normalize(guest).Length == 0)
+                return credit.Value;
+            artists.Add(guest);
+            return " ";
+        }
 
-        string artist = credit.Groups["artist"].Value.Trim();
-        return Normalize(artist).Length == 0 ? track
-            : track with { Title = credit.Groups["title"].Value.TrimEnd(), Artist = track.Artist + " & " + artist };
+        string title = BracketedTitleCredit().Replace(track.Title, MoveCredit);
+        title = TrailingTitleCredit().Replace(title, MoveCredit).Trim();
+        return artists.Count == 1 || Normalize(title).Length == 0 ? track
+            : track with { Title = title, Artist = string.Join(" & ", artists) };
     }
 
     static HashSet<string> CreditKeys(IEnumerable<string> credits)
@@ -41,10 +46,8 @@ public static partial class MatchRules
 
     static (CreditMatch Match, bool SameAlbum) CompareCollaborativeCredits(Track local, Track source)
     {
-        string localArtist = local.Artist.Normalize(NormalizationForm.FormKC);
-        string sourceArtist = source.Artist.Normalize(NormalizationForm.FormKC);
-        var localCredits = ExplicitCreditSeparator().Split(localArtist);
-        var sourceCredits = ExplicitCreditSeparator().Split(sourceArtist);
+        var localCredits = SplitArtistCredits(local.Artist, ExplicitCreditSeparator());
+        var sourceCredits = SplitArtistCredits(source.Artist, ExplicitCreditSeparator());
         var expected = CreditKeys(localCredits);
         var actual = CreditKeys(sourceCredits);
         if (expected.Count == 0 || actual.Count == 0 || Math.Max(expected.Count, actual.Count) < 2)
@@ -102,7 +105,7 @@ public static partial class MatchRules
         if (!ensemble.Success || !MatchesCastLabel(release, ensemble))
             return false;
 
-        var localCredits = ExplicitCreditSeparator().Split(local.Artist.Normalize(NormalizationForm.FormKC));
+        var localCredits = SplitArtistCredits(local.Artist, ExplicitCreditSeparator());
         return localCredits.Select(credit => ReadCastEnsemble(credit.Trim()))
             .All(credit => !credit.Success || MatchesCastLabel(release, credit));
     }

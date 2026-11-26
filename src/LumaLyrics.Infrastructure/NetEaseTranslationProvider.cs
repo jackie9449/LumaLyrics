@@ -152,10 +152,16 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
     internal static bool RecordingMatches(Track local,LyricsCandidate candidate,NetEaseArtistAliasEvidence? alias=null,long? albumId=null)
     {
         local=TrackMetadata.FromAppleSession(local);
-        var score=MatchRules.Score(local,candidate);
-        return local.DurationMs is >0 && candidate.Track.DurationMs is >0
-            && (score.Eligible && score.Score>=.89 || NetEaseRecording.AdditionalCreditsMatch(local,candidate.Track)
-                || alias?.Matches(local,candidate,albumId)==true);
+        return ScoreConfirmsRecording(local,MatchRules.Score(local,candidate))
+            || NetEaseRecording.AdditionalCreditsMatch(local,candidate.Track)
+            || alias?.Matches(local,candidate,albumId)==true;
+    }
+
+    internal static bool ScoreConfirmsRecording(Track local,ScoredCandidate score)
+    {
+        var source=score.Candidate.Track;
+        return score.Eligible && score.Score+1e-9>=.80 && local.DurationMs is >0 && source.DurationMs is >0
+            && (MatchRules.AlbumMatches(local.Album,source.Album) || Math.Abs(local.DurationMs.Value-source.DurationMs.Value)<=2000);
     }
     internal static LyricsCandidate CatalogCandidate(long id,Track track,long? albumId,NetEaseReleaseEvidence? evidence)
     {

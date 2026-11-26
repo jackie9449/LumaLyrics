@@ -197,6 +197,66 @@ public sealed class MatchRulesBatchOneTests
         Assert.NotNull(AutomaticLyricsMatcher.Select(artistCredit, [Candidate(annotated)]));
     }
 
+    [Theory]
+    [InlineData("Performer A(feat.Guest B)", "Guest B")]
+    [InlineData("Performer A(ft. Guest B)", "Guest B")]
+    [InlineData("Performer A (feat. Guest B & Guest C)", "Guest B & Guest C")]
+    [InlineData("Performer A[feat测试歌手乙]", "测试歌手乙")]
+    [InlineData("Performer A(featテストゲスト)", "テストゲスト")]
+    [InlineData("Performer A feat.Guest B", "Guest B")]
+    public void InlineFeaturedArtistsSupportExactAndPartialCredits(string artist, string guests)
+    {
+        string fullCredit = guests + " & Performer A";
+        Assert.True(MatchRules.ArtistCreditsCover(artist, fullCredit, 0));
+        var local = Studio with { Artist = artist };
+        var full = MatchRules.Score(local, Candidate(Studio with { Artist = fullCredit }));
+        Assert.True(full.Eligible, full.Reason);
+        Assert.Equal(1, full.Score, 8);
+        var partial = MatchRules.Score(local, Candidate(Studio));
+        Assert.True(partial.Eligible, partial.Reason);
+        Assert.Equal(.92, partial.Score, 8);
+    }
+
+    [Theory]
+    [InlineData(" (feat.Guest B)", "")]
+    [InlineData(" ft.Guest B", "")]
+    [InlineData(" (with Guest B) [Fixture Edition]", " [Fixture Edition]")]
+    [InlineData(" [ft.Guest B] (Remix)", " (Remix)")]
+    public void DuplicateTitleCreditKeepsExactArtistAndSeparateEdition(string annotation, string edition)
+    {
+        var local = Studio with { Title = Title + annotation, Artist = "Performer A(feat.Guest B)" };
+        var source = Studio with { Title = Title + edition, Artist = Duet, Album = "Another fixture album" };
+        var match = MatchRules.Score(local, Candidate(source));
+        Assert.True(match.Eligible, match.Reason);
+        Assert.Equal(.90, match.Score, 8);
+        Assert.False(MatchRules.Score(local, Candidate(source with { Title = source.Title + " (Live)" })).Eligible);
+    }
+
+    [Theory]
+    [InlineData(" - Remix")]
+    [InlineData(" — Live")]
+    public void TrailingCreditPreservesVersionSuffixAndHyphenatedGuest(string version)
+    {
+        var annotated = Studio with { Title = Title + " feat.Guest-B" + version };
+        Assert.False(MatchRules.Score(annotated, Candidate(Studio)).Eligible);
+
+        var sameVersion = Studio with { Title = Title + version, Artist = "Performer A & Guest-B" };
+        var score = MatchRules.Score(annotated, Candidate(sameVersion));
+        Assert.True(score.Eligible, score.Reason);
+        Assert.Equal(1, score.Score, 8);
+    }
+
+    [Theory]
+    [InlineData("Fixture Features Group")]
+    [InlineData("Fixture Left Group")]
+    [InlineData("Performer A (CV: Singer B & Singer C)")]
+    public void OrdinaryNamesAndRoleNotesRemainSingleCredits(string artist)
+    {
+        Assert.Equal(artist, Assert.Single(MatchRules.SplitArtistCredits(artist)));
+        var local = Studio with { Artist = artist };
+        Assert.False(MatchRules.Score(local, Candidate(Studio with { Artist = "Singer B" })).Eligible);
+    }
+
     [Fact]
     public void TwoAnnotatedTitlesRequireCompatibleGuestCredits()
     {

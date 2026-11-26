@@ -10,7 +10,7 @@ public sealed partial class LrclibProvider
     async Task<IReadOnlyList<LyricsCandidate>> SearchExpandedAsync(Track query,IReadOnlyList<ManualLyricsQuery> queries,bool automatic,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();var found=new List<LyricsCandidate>();var unavailable=new List<string>();
-        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(20));
+        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
             foreach(var search in queries)
@@ -30,7 +30,7 @@ public sealed partial class LrclibProvider
             log?.Warn("LRCLIB","Expanded search timed out.");
             unavailable.Add("LRCLIB（搜索超时）");
         }
-        catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or JsonException or InvalidOperationException)
+        catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or IOException or TimeoutException or JsonException or InvalidOperationException)
         {unavailable.Add(ManualLyricsSearch.Unavailable("LRCLIB",ex));}
         token.ThrowIfCancellationRequested();
         return new LyricsLookupResult(ManualLyricsSearch.Candidates(query,found),unavailable);
