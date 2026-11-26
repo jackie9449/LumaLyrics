@@ -7,6 +7,20 @@ namespace LumaLyrics.Infrastructure.Tests;
 
 public sealed class ManualLyricsSearchTests
 {
+    [Theory]
+    [InlineData("架空藍色齒輪 - Fixture Indigo Gear", 4)]
+    [InlineData("Fixture Indigo Gear / 架空藍色齒輪", 4)]
+    [InlineData("Fixture Indigo Gear（架空藍色齒輪）", 4)]
+    [InlineData("架空藍色齒輪 (Fixture Indigo Gear)", 3)]
+    public void BilingualSearchIncludesTheNativeTitleWithCleanArtistExactlyOnce(string title, int count)
+    {
+        var track = new Track(title, "Fixture Singer feat. Fixture Guest", "Fixture Album", 180000);
+        var queries = ManualLyricsSearch.Queries(track);
+        Assert.Equal(count, queries.Count);
+        Assert.Single(queries, q => q.Title == "架空藍色齒輪" && q.Artist == "Fixture Singer" && q.Keywords);
+        Assert.Single(AutomaticLyricsSearch.Queries(track), q => q.Title == "架空藍色齒輪" && q.Artist == "Fixture Singer");
+    }
+
     sealed class Handler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> send):HttpMessageHandler
     {protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)=>send(request,token);}
     static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))};

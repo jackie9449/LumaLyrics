@@ -21,7 +21,7 @@ public sealed partial class LrclibProvider
                 if(raw is null)continue;
                 using var json=JsonDocument.Parse(raw);
                 if(json.RootElement.ValueKind!=JsonValueKind.Array)throw new LyricsProviderException("LRCLIB 搜索返回格式异常。");
-                found.AddRange(json.RootElement.EnumerateArray().Where(e=>e.ValueKind==JsonValueKind.Object).Select(Parse));
+                found.AddRange(json.RootElement.EnumerateArray().Where(e=>e.ValueKind==JsonValueKind.Object).Select(ParseResponse));
                 if(automatic && AutomaticLyricsMatcher.Select(query,ManualLyricsSearch.Candidates(query,found)) is {Candidate.Instrumental:false})break;
             }
         }

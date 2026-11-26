@@ -49,7 +49,8 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
     {
         public IReadOnlyList<NetEaseArtistCredit> Credits {get;init;}=[];
     }
-    internal sealed record RecordingLookup(IReadOnlyList<TranslationCandidate> Candidates,LyricsCatalogStatus CatalogStatus,bool CatalogUnavailable=false);
+    internal sealed record RecordingLookup(IReadOnlyList<TranslationCandidate> Candidates,LyricsCatalogStatus CatalogStatus,
+        bool CatalogUnavailable=false,AppleLocalizedRelease? VerifiedRelease=null);
     sealed class SessionCache
     {
         public readonly Dictionary<(string Artist,string Album),(long AlbumId,DateTimeOffset Expires)> AlbumHints=new();
@@ -218,8 +219,22 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             route="NetEase localized-release";
             started=Environment.TickCount64;
             var release=await FindLocalizedSongAsync(track,catalog,token);
-            if(release.Song is {} song)return await ReadLyricsAsync(track,[song],token,preferTranslation);
-            return new([],catalog.Count>0?LyricsCatalogStatus.Unconfirmed:LyricsCatalogStatus.None,release.Unavailable);
+            if(release.Song is {} song)
+            {
+                try
+                {
+                    var lyrics=await ReadLyricsAsync(track,[song],token,preferTranslation);
+                    return lyrics with{VerifiedRelease=release.VerifiedRelease};
+                }
+                catch(Exception error) when(error is LyricsProviderException or HttpRequestException or JsonException or IOException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    LyricsLookupDiagnosis.TraceFailure(log,"NetEase",route,started,error);
+                    return new([],LyricsCatalogStatus.None,true,release.VerifiedRelease);
+                }
+            }
+            var status=catalog.Count>0 || release.VerifiedRelease is not null?LyricsCatalogStatus.Unconfirmed:LyricsCatalogStatus.None;
+            return new([],status,release.Unavailable,release.VerifiedRelease);
         }
         catch(Exception error)
         {
@@ -244,7 +259,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
                 LyricsLookupDiagnosis.Trace(log,"NetEase",route,started,track,
                     songs.Select(song=>song.Candidate).ToArray(),chosen);
             }
-            return result;
+            return result is null?null:await WithVerifiedReleaseAsync(result,songs);
         }
 
         async Task<RecordingLookup> ReadAliasLyricsAsync(IReadOnlyList<CatalogSong> matches)
@@ -257,7 +272,14 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
                 var chosen=AutomaticLyricsMatcher.Select(track,returned)?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,returned);
                 LyricsLookupDiagnosis.Trace(log,"NetEase",route,started,track,returned,chosen);
             }
-            return result;
+            return await WithVerifiedReleaseAsync(result,matches);
+        }
+
+        async Task<RecordingLookup> WithVerifiedReleaseAsync(RecordingLookup result,IReadOnlyList<CatalogSong> hints)
+        {
+            if(result.CatalogStatus!=LyricsCatalogStatus.MatchedWithoutLyrics)return result;
+            var release=await FindLocalizedSongAsync(track,hints,token,checkNetEase:false);
+            return result with{VerifiedRelease=release.VerifiedRelease,CatalogUnavailable=release.Unavailable};
         }
     }
 

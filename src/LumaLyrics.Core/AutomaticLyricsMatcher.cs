@@ -23,7 +23,7 @@ public sealed record AutomaticLyricsDecision(bool Accepted,double MatchScore,Lyr
 
 public static partial class AutomaticLyricsMatcher
 {
-    public const int PolicyVersion = 11;
+    public const int PolicyVersion = 12;
     [GeneratedRegex(@"(?im)^\s*\[(?:verse|chorus|bridge|intro|outro|instrumental|refrain)[^\]]*\]\s*$")]private static partial Regex Sections();
     [GeneratedRegex(@"(?i)<html|<!doctype|暂无歌词|暫無歌詞|仅供试听|僅供試聽|lyrics not available|lyrics unavailable|sample lyrics|preview only")]private static partial Regex Placeholder();
     [GeneratedRegex(@"(?i)\binstrumental\b|伴奏")]private static partial Regex InstrumentalTitle();
@@ -87,7 +87,8 @@ public static partial class AutomaticLyricsMatcher
         if(!score.Eligible)return score.Reason;
         if(score.Score+1e-9<.80)return "歌曲信息匹配度不足，需手动确认";
         var candidate=score.Candidate.Track;
-        if(track.Album.Length>0 && candidate.Album.Length>0 && !MatchRules.AlbumMatches(track.Album,candidate.Album)
+        if(score.Candidate.CatalogMatch?.Confirms(track,score.Candidate)!=true
+            && track.Album.Length>0 && candidate.Album.Length>0 && !MatchRules.AlbumMatches(track.Album,candidate.Album)
             && Math.Abs((track.DurationMs??0)-(candidate.DurationMs??0))>2000)return "专辑不同且时长差超过 2 秒，需手动确认";
         return null;
     }

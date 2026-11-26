@@ -47,7 +47,18 @@ public sealed record CatalogRecordingMatch(string ProviderName,long Id,Track Sou
     public bool Confirms(Track track,LyricsCandidate candidate)
         =>candidate.ProviderName==ProviderName && candidate.Id==Id && candidate.Track==SourceTrack
             && MatchesLocal(track,PublishedTrack,LocalizedTrack)
-            && PlausibleDuration(track.DurationMs,SourceTrack.DurationMs);
+            && (ProviderName=="LRCLIB"?ConfirmsLocalizedSource():PlausibleDuration(track.DurationMs,SourceTrack.DurationMs));
+
+    bool ConfirmsLocalizedSource()
+    {
+        if(Id<=0 || !PlausibleDuration(PublishedTrack.DurationMs,LocalizedTrack.DurationMs) || SourceTrack.DurationMs is not >0)
+            return false;
+        double delta=Math.Abs(SourceTrack.DurationMs.Value-LocalizedTrack.DurationMs!.Value);
+        return delta<=2000 && (MatchRules.AlbumMatches(LocalizedTrack.Album,SourceTrack.Album) || delta<=1000)
+            && MatchRules.SameRecordingVersion(PublishedTrack,LocalizedTrack)
+            && SameName(LocalizedTrack.Title,SourceTrack.Title) && SameName(LocalizedTrack.Artist,SourceTrack.Artist)
+            && MatchRules.SameRecordingVersion(LocalizedTrack,SourceTrack);
+    }
 
     public static bool PlausibleDuration(double? first,double? second)
         =>first is >0 && second is >0 && Math.Abs(first.Value-second.Value)<=1000;

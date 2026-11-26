@@ -14,11 +14,14 @@ public static partial class MatchRules
     const string FeatureMarker = @"(?:feat(?:uring)?|ft)(?:\.\s*|\s+)";
     const string BracketedFeatureMarker = @"(?:" + FeatureMarker + @"|(?:feat|ft)(?=[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}]))";
     const string OutsideCreditNote = @"(?![^()\[\]]*[)\]])";
+    const string AdditionalRecordingLabel = @"off[\s-]+vocal|radio[\s-]+edit|extended|demo|unplugged";
 
     [GeneratedRegex(@"[\p{P}\p{Z}\s]+")]
     private static partial Regex Punctuation();
     [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)]
     private static partial Regex Version();
+    [GeneratedRegex(@"(?:[(\[【]|\s+[-–—]\s+)\s*(?:[0-9]{4}\s+)?(" + AdditionalRecordingLabel + @")\b", LabelOptions)]
+    private static partial Regex RecordingAnnotation();
     [GeneratedRegex(@"(?:\b" + FeatureMarker + @"|\s*[,&;/、×✕]\s*)" + OutsideCreditNote, LabelOptions)]
     public static partial Regex ArtistSeparator();
     [GeneratedRegex(@"[(\[]\s*" + BracketedFeatureMarker + @"(?<guests>[^()\[\]]+)[)\]]", LabelOptions)]
@@ -33,6 +36,16 @@ public static partial class MatchRules
     private static partial Regex TitleRemasterSuffix();
     [GeneratedRegex(@"^(?<title>.+?)\s*\(\s*(?:extrait\s+de|from)\s+(?<album>(?:[^()]|\([^()]*\))+)\)\s*\z", LabelOptions)]
     private static partial Regex AlbumExtractTitle();
+    [GeneratedRegex(@"\A(?<left>[^()\[\]]+)\((?<right>[^()\[\]]+)\)\z")]
+    private static partial Regex BilingualBrackets();
+    [GeneratedRegex(@"\s+[-–—]\s+|\s*/\s*")]
+    private static partial Regex BilingualSeparator();
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex TitleWhitespace();
+    [GeneratedRegex(@"\b(?:live|remix|acoustic|instrumental|" + AdditionalRecordingLabel + @"|version|remaster(?:ed)?|edition)\b|\bver\.", LabelOptions)]
+    private static partial Regex BilingualVersionLabel();
+    [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\b", LabelOptions)]
+    private static partial Regex ArtistCreditMarker();
 
     // Personal databases use this normalization for persisted track fingerprints.
     internal static string NormalizeTrackKey(string value)
@@ -69,7 +82,9 @@ public static partial class MatchRules
     static string Versions(string value)
     {
         value=value.Normalize(NormalizationForm.FormKC);
-        var labels=Version().Matches(value).Select(m=>Normalize(m.Value)).Concat(JapaneseVersion().Matches(value).Select(m=>m.Groups[1].Value.ToLowerInvariant() switch
+        var labels=Version().Matches(value).Select(m=>Normalize(m.Value))
+            .Concat(RecordingAnnotation().Matches(value).Select(m=>Normalize(m.Groups[1].Value)))
+            .Concat(JapaneseVersion().Matches(value).Select(m=>m.Groups[1].Value.ToLowerInvariant() switch
         {
             "ライブ" or "ライヴ" or "raibu"=>"live",
             "リミックス" or "rimikkusu"=>"remix",
@@ -146,6 +161,68 @@ public static partial class MatchRules
 
     public static bool SameRecordingVersion(Track left,Track right)
         =>Versions(left.Title+" "+left.Album)==Versions(right.Title+" "+right.Album);
+
+    public static (string Native, string Latin)? SplitBilingualTitle(string title, bool allowWhitespace = false)
+    {
+        static bool HasNativeLetters(string value) => TranslationAlignment.ContainsHan(value) || JapaneseKana.HasKana(value)
+            || value.Any(ch => ch is >= '\uf900' and <= '\ufaff');
+
+        static (string Native, string Latin)? Split(string left, string right, bool whitespaceOnly = false)
+        {
+            left = left.Trim();
+            right = right.Trim();
+            if (!HasNativeLetters(left)) (left, right) = (right, left);
+            if (!HasNativeLetters(left) || HasNativeLetters(right) || !right.Any(IsLatinLetter)
+                || whitespaceOnly && left.Any(IsLatinLetter)
+                || BilingualVersionLabel().IsMatch(left) || BilingualVersionLabel().IsMatch(right)
+                || Versions(" " + left).Length > 0 || Versions(" " + right).Length > 0
+                || ArtistCreditMarker().IsMatch(right)) return null;
+            return (left, right);
+        }
+
+        title = title.Normalize(NormalizationForm.FormKC).Trim();
+        if (!HasNativeLetters(title) || !title.Any(IsLatinLetter) || BracketedTitleCredit().IsMatch(title)) return null;
+        var brackets = BilingualBrackets().Match(title);
+        if (brackets.Success) return Split(brackets.Groups["left"].Value, brackets.Groups["right"].Value);
+        if (title.IndexOfAny(['(', ')', '[', ']', '【', '】']) >= 0) return null;
+        var separated = BilingualSeparator().Split(title);
+        if (separated.Length == 2) return Split(separated[0], separated[1]);
+        if (!allowWhitespace || separated.Length != 1) return null;
+
+        (string Native, string Latin)? found = null;
+        foreach (Match space in TitleWhitespace().Matches(title))
+        {
+            if (Split(title[..space.Index], title[(space.Index + space.Length)..], whitespaceOnly: true) is not { } pair)
+                continue;
+            if (found is not null) return null;
+            found = pair;
+        }
+        return found;
+    }
+
+    static NameMatch CompareBilingualTitle(string bilingual, string other)
+    {
+        if (SplitBilingualTitle(bilingual, allowWhitespace: true) is not { } pair) return NameMatch.None;
+        var native = CompareNames(pair.Native, other);
+        var latin = CompareNames(pair.Latin, other);
+        if (native == NameMatch.Exact || latin == NameMatch.Exact) return NameMatch.Exact;
+        return native != NameMatch.None ? native : latin;
+    }
+
+    static bool ReversedArtistMatches(string left, string right)
+    {
+        left = left.Normalize(NormalizationForm.FormKC);
+        right = right.Normalize(NormalizationForm.FormKC);
+        if (left.Contains(',')) (left, right) = (right, left);
+        if (left.Contains(',') || !right.Contains(',') || ArtistCreditMarker().IsMatch(left) || ArtistCreditMarker().IsMatch(right))
+            return false;
+        var forward = TitleWhitespace().Split(left.Trim());
+        var reversed = right.Split(',', StringSplitOptions.TrimEntries);
+        return forward.Length == 2 && reversed.Length == 2 && forward.All(IsLatinWord) && reversed.All(IsLatinWord)
+            && CatalogRecordingMatch.SameName(forward[0], reversed[1]) && CatalogRecordingMatch.SameName(forward[1], reversed[0]);
+
+        static bool IsLatinWord(string word) => word.Length > 0 && word.All(IsLatinLetter);
+    }
 
     static bool ArtistReadingMatches(string left,string right)
         =>(JapaneseKana.HasKana(left) || JapaneseKana.HasKana(right)) && ArtistCreditsCover(left,right,0);
@@ -226,17 +303,25 @@ public static partial class MatchRules
                 titleMatch = CompareAlbumExtractTitle(source, track, sameAlbumAndCloseDuration);
         }
 
+        bool differentVersion = !SameRecordingVersion(track, source);
+        bool sameCatalogAlbum = albumMatch == NameMatch.Exact;
+        bool closeDuration = track.DurationMs is > 0 && source.DurationMs is > 0 && delta <= 2000;
         bool artistExact = !string.IsNullOrWhiteSpace(track.Artist) && (Normalize(track.Artist) == Normalize(source.Artist)
             || CreditKeys(SplitArtistCredits(track.Artist)).SetEquals(CreditKeys(SplitArtistCredits(source.Artist))));
-        bool titleReading = titleMatch == NameMatch.JapaneseReading;
+        artistExact = artistExact || sameCatalogAlbum && closeDuration && !differentVersion && ReversedArtistMatches(track.Artist, source.Artist);
         bool artistReading = !artistExact && ArtistReadingMatches(track.Artist, source.Artist);
+        if (titleMatch == NameMatch.None && !differentVersion && closeDuration && (sameCatalogAlbum || artistExact || artistReading))
+        {
+            titleMatch = CompareBilingualTitle(track.Title, source.Title);
+            if (titleMatch == NameMatch.None) titleMatch = CompareBilingualTitle(source.Title, track.Title);
+        }
+        bool titleReading = titleMatch == NameMatch.JapaneseReading;
         bool albumReading = albumMatch == NameMatch.JapaneseReading;
         bool title = titleMatch != NameMatch.None;
         bool sameArtist = artistExact || artistReading;
         var (credits, sameRelease) = title && !sameArtist ? CompareCollaborativeCredits(track, source) : default;
         bool corroboratedCredits = sameRelease && CatalogRecordingMatch.PlausibleDuration(track.DurationMs, source.DurationMs);
         bool album = albumMatch != NameMatch.None || corroboratedCredits;
-        bool differentVersion = !SameRecordingVersion(track, source);
         bool partialCredits = corroboratedCredits && credits == CreditMatch.Partial;
         bool castCredit = !sameArtist && !corroboratedCredits && directTitleExact
             && CatalogRecordingMatch.SameName(track.Album, source.Album) && MatchesOriginalCastEnsemble(track, source.Artist);

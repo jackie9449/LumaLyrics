@@ -67,6 +67,7 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         bool primaryUnavailable=false,secondaryUnavailable=false,secondaryReached=false;
         IReadOnlyList<TranslationCandidate>? translationCandidates=null;
         var catalogStatus=LyricsCatalogStatus.None;
+        AppleLocalizedRelease? verifiedRelease=null;
         if(!skipPrimary)
         {
             try
@@ -103,6 +104,7 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
                 token.ThrowIfCancellationRequested();reachable++;
                 secondaryReached=true;
                 catalogStatus=lookup?.CatalogStatus??LyricsCatalogStatus.None;
+                verifiedRelease=lookup?.VerifiedRelease;
                 secondaryUnavailable=lookup?.CatalogUnavailable==true;
                 if(secondaryUnavailable)unavailable.Add("Apple Music / NetEase");
                 found.AddRange(translationCandidates.Where(c=>NetEaseTranslationProvider.RecordingMatches(track,c))
@@ -116,6 +118,29 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         }
         token.ThrowIfCancellationRequested();
         if(reachable==0)throw SourcesUnavailable();
+        if(primary is LrclibProvider localizedSource && verifiedRelease?.FindDistinctRecording(track) is {} recording
+            && AutomaticLyricsMatcher.Select(track,found) is null)
+        {
+            try
+            {
+                var result=await localizedSource.LookupLocalizedAsync(track,recording.Published,recording.Localized,token);
+                token.ThrowIfCancellationRequested();
+                foreach(var candidate in result)
+                {
+                    int existing=found.FindIndex(current=>current.ProviderName==candidate.ProviderName && current.Id==candidate.Id);
+                    if(existing<0)found.Add(candidate);
+                    else if(AutomaticLyricsMatcher.Assess(candidate).Accepted)found[existing]=candidate;
+                }
+                primaryUnavailable|=result.UnavailableSources.Count>0;
+                unavailable.AddRange(result.UnavailableSources);
+            }
+            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or IOException)
+            {
+                primaryUnavailable=true;
+                unavailable.Add(Diagnostic("LRCLIB",ex));
+            }
+        }
+        token.ThrowIfCancellationRequested();
         if(AutomaticLyricsMatcher.Select(track,found) is null && AutomaticLyricsSearch.CanExpand(track))
         {
             var known=found.ToArray();var expansions=new List<(bool Primary,Task<IReadOnlyList<LyricsCandidate>> Search)>();
@@ -156,7 +181,7 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
             if(!bypassSessionCache)
             {
                 bool primaryCleanEmpty=!skipPrimary && !primaryUnavailable;
-                bool secondaryCleanEmpty=!skipSecondary && !secondaryUnavailable;
+                bool secondaryCleanEmpty=!skipSecondary && !secondaryUnavailable && verifiedRelease?.FindDistinctRecording(track) is null;
                 var expires=DateTimeOffset.UtcNow.AddMinutes(30);
                 if(primaryCleanEmpty && secondaryUnavailable)RememberEmptySource(new(expires,null));
                 else if(secondaryCleanEmpty && primaryUnavailable)RememberEmptySource(new(null,expires));

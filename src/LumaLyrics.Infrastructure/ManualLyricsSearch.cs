@@ -40,7 +40,13 @@ public static partial class ManualLyricsSearch
         var primary=StructuredQuery(track);
         if(primary.Title.Length==0)return [];
         var title=CleanTitle(primary.Title);
-        var queries=new List<ManualLyricsQuery>{primary,new(title,CleanArtist(primary.Artist),true),new(title,"")};
+        var artist=CleanArtist(primary.Artist);
+        var queries=new List<ManualLyricsQuery>{primary,new(title,artist,true),new(title,"")};
+        if(MatchRules.SplitBilingualTitle(primary.Title) is {} bilingual)
+        {
+            var native=new ManualLyricsQuery(bilingual.Native,artist,Keywords:true);
+            if(!queries.Any(query=>query.Title==native.Title && query.Artist==native.Artist))queries.Add(native);
+        }
         if(includeKana && KanaQuery(track) is {} kana)queries.Add(kana);
         return queries.Distinct().ToArray();
     }

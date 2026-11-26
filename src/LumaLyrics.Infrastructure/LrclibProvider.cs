@@ -1,11 +1,16 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LumaLyrics.Core;
 namespace LumaLyrics.Infrastructure;
 
 public sealed class LyricsProviderException(string message,int? statusCode=null) : Exception(message){public int? StatusCode {get;}=statusCode;}
 public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearch, IAutomaticLyricsSearch, IDisposable
 {
+    internal const string CatalogMatchProperty = "lumaCatalogMatch";
+    static readonly JsonSerializerOptions CatalogJson = new() { IgnoreReadOnlyProperties = true };
+    sealed record LocalizedCatalogEvidence(Track Published, Track Localized, string Sha256);
     readonly HttpClient client;
     readonly AppLog? log;
     readonly SemaphoreSlim gate = new(1);
@@ -107,11 +112,74 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
     }
     internal static LyricsCandidate Parse(JsonElement e)
     {
+        var candidate = ParseFields(e, e.GetRawText());
+        if (!e.TryGetProperty(CatalogMatchProperty, out var value)) return candidate;
+        var evidence = value.Deserialize<LocalizedCatalogEvidence>();
+        if (evidence?.Published is not { Title: not null, Artist: not null, Album: not null }
+            || evidence.Localized is not { Title: not null, Artist: not null, Album: not null })
+            throw new JsonException("Invalid LRCLIB catalog evidence.");
+        var match = new CatalogRecordingMatch(candidate.ProviderName, candidate.Id, candidate.Track, evidence.Published, evidence.Localized);
+        if (!string.Equals(EvidenceHash(match), evidence.Sha256, StringComparison.Ordinal))
+            throw new JsonException("LRCLIB catalog evidence does not match the saved recording.");
+        return candidate with { CatalogMatch = match };
+    }
+
+    static string EvidenceHash(CatalogRecordingMatch match)
+        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(match, CatalogJson)));
+
+    static LyricsCandidate ParseResponse(JsonElement e)
+    {
+        // The reserved property is written locally after Apple verification.
+        string raw = e.GetRawText();
+        if (e.TryGetProperty(CatalogMatchProperty, out _))
+        {
+            var response = JsonNode.Parse(raw)!.AsObject();
+            response.Remove(CatalogMatchProperty);
+            raw = response.ToJsonString();
+        }
+        return ParseFields(e, raw);
+    }
+
+    static LyricsCandidate ParseFields(JsonElement e, string raw)
+    {
         string? S(string key) => e.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
         double? d = e.TryGetProperty("duration", out var dp) && dp.ValueKind==JsonValueKind.Number && dp.TryGetDouble(out var v) ? v * 1000 : null;
         long id = e.TryGetProperty("id", out var ip) && ip.ValueKind==JsonValueKind.Number && ip.TryGetInt64(out var n) ? n : 0;
         bool instrumental = e.TryGetProperty("instrumental", out var b) && b.ValueKind == JsonValueKind.True;
-        return new(id, new(S("trackName") ?? "", S("artistName") ?? "", S("albumName") ?? "", d), S("syncedLyrics"), S("plainLyrics"), instrumental, e.GetRawText());
+        return new(id, new(S("trackName") ?? "", S("artistName") ?? "", S("albumName") ?? "", d), S("syncedLyrics"), S("plainLyrics"), instrumental, raw);
+    }
+
+    internal async Task<LyricsLookupResult> LookupLocalizedAsync(Track track, Track published, Track localized, CancellationToken token)
+    {
+        var exact = await LookupExactAsync(localized, token);
+        var verified = Confirm(exact).ToList();
+        if (AutomaticLyricsMatcher.Select(track, verified) is { Candidate.Instrumental: false })
+            return new(verified, exact.UnavailableSources);
+
+        IReadOnlyList<LyricsCandidate> search;
+        try { search = await CompleteLookupAsync(localized, new([], exact.UnavailableSources), token); }
+        catch (LyricsProviderException ex) when (verified.Count > 0)
+        { return new(verified, exact.UnavailableSources.Append(ManualLyricsSearch.Unavailable("LRCLIB", ex))); }
+        token.ThrowIfCancellationRequested();
+        verified.AddRange(Confirm(search));
+        return new(verified.GroupBy(candidate => candidate.Id)
+                .Select(group => group.OrderByDescending(candidate => AutomaticLyricsMatcher.Assess(candidate).Accepted).First()),
+            search is LyricsLookupResult result ? result.UnavailableSources : exact.UnavailableSources);
+
+        IEnumerable<LyricsCandidate> Confirm(IReadOnlyList<LyricsCandidate> candidates)
+        {
+            foreach (var candidate in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!candidate.Instrumental && string.IsNullOrWhiteSpace(candidate.Content)) continue;
+                var match = new CatalogRecordingMatch("LRCLIB", candidate.Id, candidate.Track, published, localized);
+                if (!match.Confirms(track, candidate)) continue;
+                var json = JsonNode.Parse(candidate.RawJson)!.AsObject();
+                json[CatalogMatchProperty] = JsonSerializer.SerializeToNode(
+                    new LocalizedCatalogEvidence(published, localized, EvidenceHash(match)), CatalogJson);
+                yield return candidate with { CatalogMatch = match, RawJson = json.ToJsonString() };
+            }
+        }
     }
     // An artist search is a ranked page, never proof that another recording is absent.
     // Batch and foreground lookup therefore use the same exact recording signature.
@@ -128,7 +196,7 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
             var raw=await GetAsync($"get?track_name={Escape(track.Title)}&artist_name={Escape(track.Artist)}&album_name={Escape(track.Album)}&duration={(track.DurationMs.Value/1000).ToString("0.###",System.Globalization.CultureInfo.InvariantCulture)}",token);
             if(raw is null)return result=new([]);
             using var doc=JsonDocument.Parse(raw);
-            return result=new([Parse(doc.RootElement)]);
+            return result=new([ParseResponse(doc.RootElement)]);
         }
         catch(LyricsProviderException e) when(e.StatusCode>=500){return result=new([],[$"LRCLIB 精确匹配（{e.StatusCode}）"]);}
         catch(JsonException){throw new LyricsProviderException("歌词服务返回了无法解析的内容。");}
@@ -152,7 +220,7 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
             string? search;
             try{search=await GetAsync($"search?track_name={Escape(track.Title)}&artist_name={Escape(track.Artist)}", token);}
             catch(LyricsProviderException ex) when(ex.StatusCode>=500 && all.Count>0){return result=new LyricsLookupResult(all,unavailable.Append($"LRCLIB 搜索（{ex.StatusCode}）"));}
-            if (search is not null) { using var doc = JsonDocument.Parse(search); foreach (var e in doc.RootElement.EnumerateArray()) all.Add(Parse(e)); }
+            if (search is not null) { using var doc = JsonDocument.Parse(search); foreach (var e in doc.RootElement.EnumerateArray()) all.Add(ParseResponse(e)); }
             // Observed Apple Music 1.1538: Artist="artist — album", AlbumTitle="".
             // Supplement search only. Scoring keeps the original metadata, requiring
             // manual confirmation rather than promoting an inferred artist to certainty.
@@ -160,7 +228,7 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
             if(all.Count==0 && track.Album.Length==0 && separator>0)
             {
                 var supplement=await GetAsync($"search?track_name={Escape(track.Title)}&artist_name={Escape(track.Artist[..separator])}",token);
-                if(supplement is not null){using var doc=JsonDocument.Parse(supplement);foreach(var e in doc.RootElement.EnumerateArray())all.Add(Parse(e));}
+                if(supplement is not null){using var doc=JsonDocument.Parse(supplement);foreach(var e in doc.RootElement.EnumerateArray())all.Add(ParseResponse(e));}
             }
             var filtered=all.Where(x => x.Instrumental || !string.IsNullOrWhiteSpace(x.Content)).DistinctBy(x => x.Id).Take(100).ToArray();
             return result=unavailable.Count>0?new LyricsLookupResult(filtered,unavailable):filtered;

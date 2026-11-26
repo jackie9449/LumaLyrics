@@ -37,13 +37,8 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
     {
         if(!CatalogRecordingMatch.SameName(localized.Album,source.Album))return false;
         var match=BilingualTitle().Match(source.Title);
-        if(!match.Success || !CatalogRecordingMatch.SameName(localized.Title,match.Groups["left"].Value))return false;
-        string right=match.Groups["right"].Value.Trim();
-        bool alternateScript=AppleReleaseCatalog.HasHan(localized.Title) && right.Any(MatchRules.IsLatinLetter)
-            || localized.Title.Any(MatchRules.IsLatinLetter) && AppleReleaseCatalog.HasHan(right);
-        return alternateScript && !right.Equals("version",StringComparison.OrdinalIgnoreCase)
-            && !right.EndsWith(" version",StringComparison.OrdinalIgnoreCase)
-            && !TitleCredit().IsMatch(localized.Title+" ("+right+")");
+        return match.Success && CatalogRecordingMatch.SameName(localized.Title,match.Groups["left"].Value)
+            && MatchRules.SplitBilingualTitle(source.Title) is not null;
     }
 
     [GeneratedRegex(@"^(?<title>.+?)\s*\(\s*(?:with|feat\.?|featuring|ft\.?)\s+(?<artist>[^()]+)\)\s*$",
@@ -67,22 +62,23 @@ public sealed partial class NetEaseTranslationProvider
 
     sealed record CachedRelease(DateTimeOffset Expires,IReadOnlyList<CatalogSong> Songs);
     sealed record CatalogAlbum(long Id,string Name,string Artist,int Count,DateOnly? Released);
-    readonly record struct ReleaseLookup(CatalogSong? Song,bool Unavailable);
+    readonly record struct ReleaseLookup(CatalogSong? Song,bool Unavailable,AppleLocalizedRelease? VerifiedRelease=null);
 
-    async Task<ReleaseLookup> FindLocalizedSongAsync(Track track,IReadOnlyList<CatalogSong> hints,CancellationToken token)
+    async Task<ReleaseLookup> FindLocalizedSongAsync(Track track,IReadOnlyList<CatalogSong> hints,CancellationToken token,bool checkNetEase=true)
     {
         if(appleCatalog is null || !MayNeedLocalizedRelease(track,hints,out bool preferChinese))return default;
         long started=Environment.TickCount64;
         var checkedReleases=Volatile.Read(ref sessionCache).CheckedReleases;
+        AppleLocalizedRelease? apple=null;
         try
         {
             await releaseGate.WaitAsync(token);
             try
             {
-                AppleLocalizedRelease? apple;
                 try{apple=await appleCatalog.FindAsync(track,token,preferChinese);}
                 catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
                 if(apple is null)return default;
+                if(!checkNetEase)return new(null,false,apple);
 
                 // Reuse evidence for the verified Apple edition. A track absent from the
                 // cached Apple album can still resolve through the normal catalog search.
@@ -103,12 +99,12 @@ public sealed partial class NetEaseTranslationProvider
         catch(OperationCanceledException) when(!token.IsCancellationRequested)
         {
             log?.Warn("NetEase","Localized release lookup timed out.");
-            return new(null,true);
+            return new(null,true,apple);
         }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or LyricsProviderException)
         {
             token.ThrowIfCancellationRequested();
-            return new(null,true);
+            return new(null,true,apple);
         }
 
         ReleaseLookup FromSongs(IReadOnlyList<CatalogSong> songs)
@@ -117,22 +113,23 @@ public sealed partial class NetEaseTranslationProvider
             if (log?.VerboseEnabled == true)
                 LyricsLookupDiagnosis.Trace(log,"NetEase","NetEase localized-release",started,track,
                     songs.Select(song=>song.Candidate).ToArray(),chosen?.Candidate);
-            return new(chosen,false);
+            return new(chosen,false,apple);
         }
     }
 
     static bool MayNeedLocalizedRelease(Track track,IReadOnlyList<CatalogSong> hints,out bool preferChinese)
     {
         preferChinese=false;
+        string[] fields=[track.Title,track.Artist,track.Album];
         if(track.DurationMs is not >0 || !double.IsFinite(track.DurationMs.Value)
-            || new[]{track.Title,track.Artist,track.Album}.Any(name=>string.IsNullOrWhiteSpace(name) || name.Length>250))return false;
+            || fields.Any(name=>string.IsNullOrWhiteSpace(name) || name.Length>250))return false;
         var plausible=hints.Select(song=>song.Candidate.Track)
             .Where(hint=>CatalogRecordingMatch.PlausibleDuration(track.DurationMs,hint.DurationMs)).ToArray();
         preferChinese=plausible.Any(hint=>(AppleReleaseCatalog.HasHan(hint.Album) || AppleReleaseCatalog.HasHan(hint.Artist))
             && !new[]{hint.Title,hint.Artist,hint.Album}.Any(AppleReleaseCatalog.HasJapaneseKana));
-        return preferChinese || new[]{track.Title,track.Artist,track.Album}.Any(HasLocalizedCue)
-            || plausible.Any(hint=>HasNativeText(hint.Title) || HasNativeText(hint.Album)
-                || MatchRules.CatalogAlbumMatches(track.Album,hint.Album));
+        return preferChinese || fields.Any(HasLocalizedCue)
+            || plausible.Any(hint=>HasNativeText(hint.Title) || HasNativeText(hint.Artist) || HasNativeText(hint.Album))
+            || fields.Count(value=>JapaneseKana.SearchKatakana(value) is not null)>=2;
     }
 
     static bool HasNativeText(string value)=>AppleReleaseCatalog.HasHan(value) || AppleReleaseCatalog.HasJapaneseKana(value);
@@ -189,11 +186,12 @@ public sealed partial class NetEaseTranslationProvider
         =>other.Count==apple.Localized.Count && MatchRules.CatalogAlbumMatches(apple.Localized.Name,other.Name)
             && (MatchRules.ArtistCreditsCover(apple.Localized.Artist,other.Artist,0)
                 || MatchRules.ArtistCreditsCover(apple.Published.Artist,other.Artist,0))
-            && (apple.Localized.Released is not {} date || other.Released is not {} issued || Math.Abs(date.DayNumber-issued.DayNumber)<=1);
+            && (apple.Localized.Released is not {} date || other.Released is not {} issued || Math.Abs(date.DayNumber-issued.DayNumber)<=7);
 
     static IReadOnlyList<CatalogSong> ConfirmAlbum(AppleLocalizedRelease apple,CatalogAlbum album,IReadOnlyList<CatalogSong> songs)
     {
-        if(songs.Count!=album.Count || songs.Select(s=>s.Candidate.Id).Distinct().Count()!=songs.Count)return [];
+        if(songs.Count!=album.Count || songs.Count!=apple.Localized.Count
+            || songs.Select(s=>s.Candidate.Id).Distinct().Count()!=songs.Count)return [];
         var ordered=songs.OrderBy(s=>s.Disc).ThenBy(s=>s.Number).ToArray();
         var verified=new List<CatalogSong>();
         for(int i=0;i<ordered.Length;i++)

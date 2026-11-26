@@ -8,7 +8,20 @@ namespace LumaLyrics.Infrastructure;
 
 internal sealed record AppleCatalogSong(long Id,long AlbumId,int Disc,int Number,Track Track);
 internal sealed record AppleCatalogAlbum(long Id,long ArtistId,string Name,string Artist,int Count,DateOnly? Released,IReadOnlyList<AppleCatalogSong> Songs);
-internal sealed record AppleLocalizedRelease(AppleCatalogAlbum Published,AppleCatalogAlbum Localized);
+internal sealed record AppleLocalizedRelease(AppleCatalogAlbum Published,AppleCatalogAlbum Localized)
+{
+    internal (Track Published,Track Localized)? FindDistinctRecording(Track track)
+    {
+        var matches=Published.Songs.Zip(Localized.Songs)
+            .Where(pair=>CatalogRecordingMatch.MatchesLocal(track,pair.First.Track,pair.Second.Track)).Take(2).ToArray();
+        if(matches.Length!=1)return null;
+        var (published,localized)=matches[0];
+        var name=localized.Track;
+        return name.Title.Equals(track.Title,StringComparison.OrdinalIgnoreCase)
+            && name.Artist.Equals(track.Artist,StringComparison.OrdinalIgnoreCase)
+            && name.Album.Equals(track.Album,StringComparison.OrdinalIgnoreCase)?null:(published.Track,name);
+    }
+}
 
 // Uses the public iTunes Search API. Only metadata is read, including when checking an album.
 internal sealed partial class AppleReleaseCatalog : IDisposable
@@ -154,6 +167,12 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         string songTerm=Uri.EscapeDataString(track.Title+" "+track.Artist);
         var usSongs=await SearchSongsAsync(songTerm,Us,token);
         var singles=usSongs.Where(s=>CatalogRecordingMatch.MatchesLocal(track,s.Track,s.Track)).ToArray();
+        if(singles.Length>1)
+        {
+            // CatalogAlbumMatches also accepts release suffixes. Prefer the literal album name when it is unique.
+            var exactAlbum=singles.Where(s=>CatalogRecordingMatch.SameName(track.Album,s.Track.Album)).ToArray();
+            if(exactAlbum.Length==1)singles=exactAlbum;
+        }
         bool hasNativeText=new[]{track.Title,track.Artist,track.Album}.Any(s=>HasHan(s) || HasJapaneseKana(s));
         if(!chinese && !hasNativeText && singles.Length>1)return null;
 
@@ -255,7 +274,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     static AppleLocalizedRelease? VerifyRelease(Track track,AppleCatalogAlbum published,AppleCatalogAlbum? localized,AppleCatalogSong? anchor)
     {
-        if(localized is null || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)return null;
+        if(localized is null || published.Id!=localized.Id || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)return null;
         int matched=0;
         for(int i=0;i<published.Count;i++)
         {

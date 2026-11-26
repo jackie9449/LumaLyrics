@@ -311,6 +311,8 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                         && AutomaticLyricsMatcher.Assess(savedCandidate).Accepted;
                 }
                 if(original.Instrumental!=binding.Instrumental)return false;
+                if(original.CatalogMatch is {} catalogMatch
+                    && (!catalogMatch.Confirms(TrackMetadata.FromAppleSession(track),original) || original.Content!=binding.Raw))return false;
                 if(!AutomaticLyricsMatcher.Assess(original).Accepted)return false;
                 var candidate=original with{SyncedLyrics=binding.Plain?null:binding.Raw};
                 return AutomaticLyricsMatcher.Select(track,[candidate]) is not null;

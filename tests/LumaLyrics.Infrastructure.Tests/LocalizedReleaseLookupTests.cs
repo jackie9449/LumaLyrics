@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LumaLyrics.Core;
 
 namespace LumaLyrics.Infrastructure.Tests;
@@ -15,6 +16,151 @@ public sealed class LocalizedReleaseLookupTests
         Japanese[1] with{Artist="Aoi & Nene",DurationMs=203240}];
     const string Original="[00:04]静かな窓にひかりが差す\n[01:20]空を見上げて歩き出す\n[02:25]あたらしい風が吹く";
     const string Chinese="[00:04]光照进安静的窗\n[01:20]抬头望着天空启程\n[02:25]一阵新风吹来";
+
+    [Theory]
+    [InlineData("apple-multiple-albums", true, 3)]
+    [InlineData("apple-multiple-exact", false, 1)]
+    [InlineData("apple-artist-id", false, 3)]
+    [InlineData("apple-album-id", false, 3)]
+    [InlineData("apple-disc", false, 3)]
+    [InlineData("apple-number", false, 3)]
+    [InlineData("apple-duration", false, 3)]
+    [InlineData("apple-version", false, 3)]
+    public async Task AsciiAlbumAnchorRequiresAVerifiedJapaneseStorefront(string change, bool verified, int requests)
+    {
+        var fixture=new Fixture(change);
+        using var provider=fixture.Provider();
+        var result=await provider.LookupAsync(Published[0],default);
+        Assert.Equal(verified,AutomaticLyricsMatcher.Select(Published[0],result) is not null);
+        Assert.Equal(requests,fixture.AppleRequests.Count);
+        Assert.EndsWith("entity=song&limit=24&country=us",fixture.AppleRequests[0]);
+        if(requests==3)
+            Assert.Equal(new[]{$"/lookup?id={AppleAlbumId}&entity=song&limit=200&country=us",
+                $"/lookup?id={AppleAlbumId}&entity=song&limit=200&country=jp&lang=ja_jp"},fixture.AppleRequests.Skip(1));
+    }
+
+    [Theory]
+    [InlineData(-7, "", true)]
+    [InlineData(7, "", true)]
+    [InlineData(8, "", false)]
+    [InlineData(7, "positions", false)]
+    [InlineData(7, "duration", false)]
+    [InlineData(7, "version", false)]
+    [InlineData(7, "off-vocal", false)]
+    public async Task IssueDatesMayDifferOnlyWhenTheCompleteSequenceMatches(int days, string change, bool verified)
+    {
+        var fixture=new Fixture(change, issueShift:days);
+        using var provider=fixture.Provider();
+        var result=await provider.LookupAsync(Published[0],default);
+        Assert.Equal(verified,AutomaticLyricsMatcher.Select(Published[0],result) is not null);
+        if(!verified)Assert.DoesNotContain(fixture.NetEaseRequests,path=>path.StartsWith("/api/song/lyric?",StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("", LyricsCatalogStatus.MatchedWithoutLyrics, 2000, false)]
+    [InlineData("wrong-source-album", LyricsCatalogStatus.Unconfirmed, 2000, true)]
+    [InlineData("ordinary", LyricsCatalogStatus.MatchedWithoutLyrics, 1000, false)]
+    public async Task VerifiedAppleReleaseUpgradesRomanizedStaticLyricsThroughLrclib(string change,
+        LyricsCatalogStatus status,int delta,bool search)
+    {
+        var track=Published[0];
+        var localized=Japanese[0];
+        var source=localized with{DurationMs=localized.DurationMs+delta,
+            Album=delta==1000?"Fixture Alternate Album":localized.Album};
+        var fixture=new Fixture(change,lyric:"");
+        var requests=new List<Uri>();
+        const long id=81921;
+        object LrclibRow(Track row,bool timed)=>new { id,trackName=row.Title,artistName=row.Artist,albumName=row.Album,
+            duration=row.DurationMs/1000,syncedLyrics=timed?Original:null,plainLyrics=timed?null:"Fixture static fallback line",
+            instrumental=false };
+        var primary=new LrclibProvider(new Handler((uri,token)=>
+        {
+            requests.Add(uri);
+            var query=Uri.UnescapeDataString(uri.Query);
+            bool native=query.Contains(localized.Title,StringComparison.Ordinal);
+            if(uri.AbsolutePath=="/api/get")
+            {
+                if(!native)return Task.FromResult(Json(LrclibRow(track,false)));
+                Assert.Contains("artist_name="+localized.Artist,query);
+                Assert.Contains("album_name="+localized.Album,query);
+                Assert.Contains("duration=180.4",query);
+                return Task.FromResult(Json(LrclibRow(search?source with{Album="Fixture Wrong Album"}:source,true)));
+            }
+            return Task.FromResult(Json(native?new[]{LrclibRow(source,true)}:Array.Empty<object>()));
+        }),minimumInterval:TimeSpan.Zero);
+        using var provider=fixture.Provider(primary:primary);
+        var result=await provider.CompleteLookupAsync(track,null,default);
+        Assert.Equal(status,result.CatalogStatus);
+        Assert.Empty(result.TranslationCandidates!);
+        Assert.Equal(search?4:3,requests.Count);
+        var selected=Assert.IsType<AutomaticLyricsChoice>(AutomaticLyricsMatcher.Select(track,result)).Candidate;
+        Assert.Equal(source,selected.Track);
+        Assert.Equal(new CatalogRecordingMatch("LRCLIB",id,source,track,localized),selected.CatalogMatch);
+        Assert.Equal(3,fixture.AppleRequests.Count);
+        if(change=="wrong-source-album")Assert.DoesNotContain(fixture.NetEaseRequests,path=>path.StartsWith("/api/song/lyric?",StringComparison.Ordinal));
+
+        var binding=new LyricsBinding("fixture-binding","fixture-track",selected.Content,selected.SourceLabel,false,0,false,
+            ProviderJson:selected.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding,track));
+        Assert.False(LibraryPrefetcher.QualityOf(binding,track with{Title="Fixture Different Song"}));
+        var payload=JsonNode.Parse(selected.RawJson)!.AsObject();
+        var proof=payload["lumaCatalogMatch"]!["Localized"]!;
+        foreach(var property in new[]{"Title","Artist","Album","DurationMs"})
+        {
+            var original=proof[property]!.DeepClone();
+            proof[property]=property=="DurationMs"?JsonValue.Create(localized.DurationMs+1):JsonValue.Create("Fixture Tamper");
+            Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson=payload.ToJsonString()},track));
+            proof[property]=original;
+        }
+        payload["duration"]=source.DurationMs/1000-0.001;
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson=payload.ToJsonString()},track));
+    }
+
+    [Theory]
+    [InlineData("title")]
+    [InlineData("artist")]
+    [InlineData("duration")]
+    [InlineData("version")]
+    [InlineData("off-vocal")]
+    public async Task LocalizedLrclibLookupRejectsConflictingRecordingMetadata(string change)
+    {
+        var localized=Japanese[0];
+        var source=change switch
+        {
+            "title"=>localized with{Title="架空の別試験曲"},
+            "artist"=>localized with{Artist="Fixture Different Singer"},
+            "duration"=>localized with{DurationMs=localized.DurationMs+2001},
+            "off-vocal"=>localized with{Album=localized.Album+" (Off Vocal)"},
+            _=>localized with{Album=localized.Album+" (Live)"}
+        };
+        var row=new {id=81921,trackName=source.Title,artistName=source.Artist,albumName=source.Album,
+            duration=source.DurationMs/1000,syncedLyrics=Original,instrumental=false };
+        using var primary=new LrclibProvider(new Handler((uri,token)=>Task.FromResult(
+            Json(uri.AbsolutePath=="/api/get"?row:new[]{row}))),minimumInterval:TimeSpan.Zero);
+        Assert.Empty(await primary.LookupLocalizedAsync(Published[0],Published[0],localized,default));
+    }
+
+    [Fact]
+    public async Task AsciiWesternAlbumNameAloneDoesNotTriggerAppleLookups()
+    {
+        var fixture=new Fixture { NetEaseOverride=uri=>Json(new {code=200,result=new {songs=new[]{new {id=81000,
+            name="Fixture Different Track",artists=new[]{new {name="Fixture West Group"}},duration=180000,
+            album=new {id=81001,name="Fixture West Record"}}}}}) };
+        using var provider=fixture.Provider();
+        var result=await provider.LookupAsync(new("Fixture West Track","Fixture West Group","Fixture West Record",180000),default);
+        Assert.Empty(result);
+        Assert.Empty(fixture.AppleRequests);
+    }
+
+    [Fact]
+    public async Task MultipleShortRomajiFieldsCanCueAppleWithoutNetEaseHits()
+    {
+        var fixture=new Fixture(keywordHit:false);
+        using var provider=fixture.Provider();
+        Assert.Empty(await provider.LookupAsync(new("Fuku","Runa","Nami",180000),default));
+        Assert.StartsWith("/search?term=Fuku%20Runa",fixture.AppleRequests[0]);
+        Assert.DoesNotContain(fixture.AppleRequests,path=>path.Contains("country=tw",StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task AlbumEvidenceResolvesLocalNamesAndDifferentVocalCreditsAndIsReused()
@@ -416,7 +562,7 @@ public sealed class LocalizedReleaseLookupTests
         Assert.False(LibraryPrefetcher.QualityOf(binding,track with{Title="Other fixture track"}));
     }
 
-    sealed class Fixture(string change="",string lyric=Original,bool keywordHit=true,int? primaryAlbumCode=null)
+    sealed class Fixture(string change="",string lyric=Original,bool keywordHit=true,int? primaryAlbumCode=null,int issueShift=0)
     {
         internal List<string> AppleRequests {get;}=[];
         internal List<string> NetEaseRequests {get;}=[];
@@ -425,8 +571,9 @@ public sealed class LocalizedReleaseLookupTests
         internal Func<Uri,HttpResponseMessage?>? NetEaseOverride {get;set;}
         int Count=>change=="single-different-artist"?1:2;
 
-        internal ResilientLyricsProvider Provider(HttpMessageHandler? apple=null,TimeSpan? appleSearchDelay=null,TimeSpan? netEaseReleaseSearchDelay=null)
-            =>new(new EmptyOriginalProvider(),new NetEaseTranslationProvider(
+        internal ResilientLyricsProvider Provider(HttpMessageHandler? apple=null,TimeSpan? appleSearchDelay=null,
+            TimeSpan? netEaseReleaseSearchDelay=null,ILyricsProvider? primary=null)
+            =>new(primary??new EmptyOriginalProvider(),new NetEaseTranslationProvider(
                 new Handler(async (uri,token)=>
                 {
                     if(netEaseReleaseSearchDelay is {} delay && uri.Query.Contains("type=10",StringComparison.Ordinal))
@@ -452,19 +599,25 @@ public sealed class LocalizedReleaseLookupTests
                 tracks=Published.Select((track,i)=>track with{Album=Japanese[i].Album,Title=i==0?Japanese[i].Title:track.Title}).ToArray();
             if(jp && change=="over-limit-refined")
                 tracks=Japanese.Select(track=>track with{Album=track.Album+" - Single"}).ToArray();
-            object header=new{wrapperType="collection",collectionId=AppleAlbumId,artistId=3321,
+            object header=new{wrapperType="collection",collectionId=AppleAlbumId,artistId=jp && change=="apple-artist-id"?3322:3321,
                 collectionName=tracks[0].Album,artistName=tracks[0].Artist,trackCount=Count,releaseDate="2021-09-04T07:00:00Z"};
             var songs=tracks.Take(Count).Select((track,i)=>(object)new
             {
-                kind="song",collectionId=AppleAlbumId,trackId=AppleSongId+i+(jp && change=="apple-id"?50:0),
+                kind="song",collectionId=AppleAlbumId+(jp && i==1 && change=="apple-album-id"?1:0),trackId=AppleSongId+i+(jp && change=="apple-id"?50:0),
                 collectionName=track.Album,trackName=i==1 && change is "title-credit" or "missing-title-credit"
-                    ?track.Title+" (with Nene)":track.Title,
-                artistName=track.Artist,trackTimeMillis=(long)track.DurationMs!,
-                discNumber=lookup && change=="localized-us-lookup-other-disc"?2:1,trackNumber=i+1
+                    ?track.Title+" (with Nene)":jp && i==1 && change=="apple-version"?track.Title+" (Live)":track.Title,
+                artistName=track.Artist,trackTimeMillis=(long)track.DurationMs!+(jp && i==1 && change=="apple-duration"?1001:0),
+                discNumber=lookup && change=="localized-us-lookup-other-disc" || jp && i==1 && change=="apple-disc"?2:1,
+                trackNumber=jp && i==1 && change=="apple-number"?3:i+1
             }).ToArray();
             object[] results=lookup
                 ?[header,.. (jp && change=="apple-incomplete"?songs.Take(1):songs)]
                 :uri.Query.Contains("entity=album",StringComparison.Ordinal)?[header]:change=="album-search"?[]:songs;
+            if(!lookup && !jp && change is "apple-multiple-albums" or "apple-multiple-exact")
+                results=[new {kind="song",collectionId=AppleAlbumId+1,trackId=AppleSongId+20,
+                    collectionName=Published[0].Album+(change=="apple-multiple-exact"?"":" - Single"),
+                    trackName=Published[0].Title,artistName=Published[0].Artist,trackTimeMillis=Published[0].DurationMs,
+                    discNumber=1,trackNumber=1},..results];
             return Json(new{results});
         }
 
@@ -513,8 +666,9 @@ public sealed class LocalizedReleaseLookupTests
 
         object Album(long id,IReadOnlyList<object>? songs=null,long publishTime=1630713600000)=>new
         {
-            id,name=Japanese[0].Album,artist=new{name=change=="album-artist"?"Miscredited group":Japanese[0].Artist},
-            size=Count,publishTime=change=="other-issue-date"?1700000000000:publishTime,songs
+            id,name=change=="wrong-source-album"?"Fixture Wrong Release":Japanese[0].Album,
+            artist=new{name=change=="album-artist"?"Miscredited group":Japanese[0].Artist},
+            size=Count,publishTime=change=="other-issue-date"?1700000000000:publishTime+issueShift*86400000L,songs
         };
 
         object Song(int i,long albumId,bool detail)
@@ -523,6 +677,7 @@ public sealed class LocalizedReleaseLookupTests
             if(detail)
             {
                 if(change=="version")track=track with{Title=track.Title+" (Ballade Version)"};
+                if(change=="off-vocal")track=track with{Title=track.Title+" (Off Vocal)"};
                 if(change=="duration")track=track with{DurationMs=track.DurationMs+2000};
                 if(change=="title-credit" && i==1)track=track with{Artist=Japanese[i].Artist+" & Nene"};
                 if(change=="reference-duration" && i==1)track=track with{DurationMs=track.DurationMs+1300};
