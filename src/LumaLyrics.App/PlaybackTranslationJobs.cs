@@ -10,7 +10,7 @@ public sealed partial class PlaybackCoordinator
         translationInbox=new(store.Root);
         translationActivated=(_,_)=>translationInbox.RequestScan();System.Windows.Application.Current.Activated+=translationActivated;
         translationInbox.Received+=receipt=>{if(!disposed)_=dispatcher.BeginInvoke(()=>{if(disposed)return;InvalidateWorkspace();TranslationJobMessage=receipt.Message;RefreshTranslation();Updated?.Invoke();});};
-        translationInboxTask=Task.Run(async()=>{try{await translationInbox.RunAsync(lifetime.Token);}catch(OperationCanceledException){}catch(Exception e){store.Log("Translation inbox: "+e.GetType().Name);}});
+        translationInboxTask=Task.Run(async()=>{try{await translationInbox.RunAsync(lifetime.Token);}catch(OperationCanceledException){}catch(Exception e){store.Logger.Error("Translation","Translation inbox stopped unexpectedly",e);}});
     }
     public IReadOnlyList<LibraryQueueItem> TranslationLibraryTracks(){using var repo=new LyricsRepository(System.IO.Path.Combine(store.Root,"lyrics.db"),true);return repo.GetLibraryQueue(true);}
     public async Task<TranslationJobBatchResult> CreateTranslationBatchAsync(IReadOnlyList<TranslationBatchSelection> selections,bool preferExisting,CancellationToken token)
@@ -20,7 +20,7 @@ public sealed partial class PlaybackCoordinator
         {
             if(preferExisting&&Settings.OnlineLookup)
             {
-                using var provider=new NetEaseTranslationProvider();var workflow=new TranslationWorkflow(store.Root,provider);int errors=0;
+                using var provider=new NetEaseTranslationProvider(log:store.Logger);var workflow=new TranslationWorkflow(store.Root,provider);int errors=0;
                 foreach(var item in selections.Where(s=>s.Mode==TranslationJobMode.FillMissing))
                 {
                     token.ThrowIfCancellationRequested();var result=await workflow.PrepareAsync(item.Track,true,false,token);

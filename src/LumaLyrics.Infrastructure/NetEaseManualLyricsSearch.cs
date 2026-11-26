@@ -75,7 +75,11 @@ public sealed partial class NetEaseTranslationProvider
                 }
             }
         }
-        catch(OperationCanceledException) when(!token.IsCancellationRequested){unavailable.Add("NetEase（搜索超时）");}
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("NetEase","Expanded search timed out.");
+            unavailable.Add("NetEase（搜索超时）");
+        }
         catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or JsonException or InvalidOperationException)
         {unavailable.Add(ManualLyricsSearch.Unavailable("NetEase",ex));}
         token.ThrowIfCancellationRequested();

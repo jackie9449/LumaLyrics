@@ -35,6 +35,19 @@ public sealed class UiTextTests : IDisposable
     }
 
     [Theory]
+    [InlineData("zh-Hans","打开日志目录","最近错误与告警","暂无错误或告警")]
+    [InlineData("zh-Hant","開啟日誌目錄","最近的錯誤與警告","目前沒有錯誤或警告")]
+    [InlineData("en","Open log folder","Recent errors and warnings","No errors or warnings")]
+    [InlineData("ja","ログフォルダーを開く","最近のエラーと警告","エラーや警告はありません")]
+    public void DiagnosticsLogControlsUseTheSelectedLanguage(string language,string folder,string heading,string empty)
+    {
+        UiText.SetLanguage(language);
+        Assert.Equal(folder,UiText.T("打开日志目录"));
+        Assert.Equal(heading,UiText.T("最近错误与告警"));
+        Assert.Equal(empty,UiText.T("暂无错误或告警"));
+    }
+
+    [Theory]
     [InlineData("en")][InlineData("ja")]
     public void FormattedMessagesPreserveTheirLiteralArguments(string language)
     {

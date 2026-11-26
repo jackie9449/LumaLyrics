@@ -15,7 +15,7 @@ public sealed partial class PlaybackCoordinator
     {
         ChineseTranslation? next=null;
         try{if(ActiveTrack is { } track && Document is { } doc)next=translations.Find(track,doc);}
-        catch(Exception e) when(e is IOException or InvalidDataException or JsonException or Microsoft.Data.Sqlite.SqliteException){store.Log("Translation read: "+e.GetType().Name);}
+        catch(Exception e) when(e is IOException or InvalidDataException or JsonException or Microsoft.Data.Sqlite.SqliteException){store.Logger.Warn("Translation","Could not read the saved translation",e);}
         if((next is null)!=(Translation is null) || next is not null&&Translation is not null&&(next.SourceHash!=Translation.SourceHash || next.Source!=Translation.Source || next.PreparedUtc!=Translation.PreparedUtc || !next.Lines.SequenceEqual(Translation.Lines))){Translation=next;InvalidateWorkspace();}
         TranslationStatus=Document?.Instrumental==true?"纯音乐，无需译文。":Translation is { } translation?$"{translation.Source}\n{(translation.Draft&&!OfflineTranslationWorkflow.IsMachine(translation)?$"AI 生成 · 已准备 {translation.Lines.Count} 行":translation.Review)}":Document is not {IsSynced:true}?"请先取得与歌曲版本一致的动态原词。":TranslationAlignment.IsChinese(string.Join("\n",Document.Groups.Where(g=>TranslationAlignment.IsLyricText(g.Text)).Select(g=>g.Text)))?"原词以中文为主。":"暂无与当前原词完整对应的中文译文，保持留空。";
     }
@@ -41,7 +41,7 @@ public sealed partial class PlaybackCoordinator
         TranslationProgress=TranslationProgress with{Running=true,Message="正在读取资料库，准备逐行中文译文…"};Updated?.Invoke();
         translationTask=Task.Run(async()=>
         {
-            using var provider=new NetEaseTranslationProvider();var worker=new TranslationPreparation(store.Root,provider);
+            using var provider=new NetEaseTranslationProvider(log:store.Logger);var worker=new TranslationPreparation(store.Root,provider);
             worker.Progress+=p=>{if(!disposed)_=dispatcher.BeginInvoke(()=>{TranslationProgress=p;RefreshTranslation();Updated?.Invoke();});};
             try{await worker.RunAsync(path,token,retry:retry);}
             catch(OperationCanceledException){}

@@ -55,9 +55,11 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
     readonly ArgosLock manifest;
     readonly string root,installed,worker;
     readonly LyricTimingEngine engine;
-    public OfflineLyricTiming(string? toolsDirectory=null,LyricTimingEngine engine=LyricTimingEngine.Multilingual)
+    readonly AppLog? log;
+    public OfflineLyricTiming(string? toolsDirectory=null,LyricTimingEngine engine=LyricTimingEngine.Multilingual,AppLog? log=null)
     {
         this.engine=engine;
+        this.log=log;
         manifest=engine switch
         {
             LyricTimingEngine.Mandarin=>mandarin,
@@ -319,9 +321,7 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
     {
         if(!Ready || lines.Length is <1 or >1000)throw new InvalidDataException(RuntimeError);
         var result=await RunWorkerAsync(null,lines,token).ConfigureAwait(false);
-        if(result.Coverage is not {} coverage || coverage.Length!=lines.Length)
-            throw new InvalidDataException(RuntimeError);
-        return new(coverage);
+        return new(result.Coverage!);
     }
 
     public async Task<IReadOnlyList<LyricTimingSpan?>> AlignAsync(LyricTimingAudio audio,string[] lines,CancellationToken token)
@@ -334,21 +334,16 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
         {
             using var lease=new FileStream(Path.Combine(root,"analysis.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             var result=await RunWorkerAsync(audio,lines,token).ConfigureAwait(false);
-            if(result.Spans is not {} spans || spans.Length!=lines.Length)throw new InvalidDataException(RuntimeError);
             int At(int ms)=>checked((int)Math.Round(audio.StartMs+ms));
-            return spans.Select(s=>s is {} span && span.StartMs>=0 && span.StartMs<audio.LengthMs
+            return result.Spans!.Select(s=>s is {} span && span.StartMs>=0 && span.StartMs<audio.LengthMs
                 && (span.EndMs is null || span.EndMs>span.StartMs && span.EndMs<=audio.LengthMs+1)
                 ?new LyricTimingSpan(At(span.StartMs),span.EndMs is {} end?At(end):null):(LyricTimingSpan?)null).ToArray();
         }
         finally{inference.Release();}
     }
 
-    async Task<WorkerReply> RunWorkerAsync(LyricTimingAudio? audio,string[] lines,CancellationToken token)
+    ProcessStartInfo WorkerStartInfo(bool coverageOnly)
     {
-        token.ThrowIfCancellationRequested();
-        var header=JsonSerializer.SerializeToUtf8Bytes(new{Count=audio?.Count??0,Lines=lines,
-            KanaReadings=engine==LyricTimingEngine.Japanese?JapaneseKana.CanonicalReadings:null});
-        if(header.Length>512*1024)throw new InvalidDataException("打轴原词超过 128 KB。");
         var info=new ProcessStartInfo(Path.Combine(installed,"python.exe"))
         {WorkingDirectory=installed,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8};
@@ -364,7 +359,7 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
         }
         else
         {
-            if(audio is null)
+            if(coverageOnly)
             {
                 info.ArgumentList.Add("-c");
                 info.ArgumentList.Add(ArgosInstallation.Resource("lyric-timing-coverage.py"));
@@ -374,13 +369,27 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
         }
         info.Environment["HF_HUB_OFFLINE"]="1";info.Environment["TRANSFORMERS_OFFLINE"]="1";
         info.Environment["USE_TF"]="0";info.Environment["USE_FLAX"]="0";
-        using var process=Process.Start(info)??throw new InvalidDataException(RuntimeError);
+        return info;
+    }
+
+    async Task<WorkerReply> RunWorkerAsync(LyricTimingAudio? audio,string[] lines,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var elapsed=Stopwatch.StartNew();
+        Process? process=null;
+        Task<string>? output=null,stderr=null;
+        string? failure=null;
+        using var stderrLifetime=new CancellationTokenSource();
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(audio is null?TimeSpan.FromSeconds(15):TimeSpan.FromMinutes(12));
         try
         {
-            var output=ReadOutputAsync(process.StandardOutput,deadline.Token);
-            var errors=process.StandardError.BaseStream.CopyToAsync(Stream.Null,deadline.Token);
+            var header=JsonSerializer.SerializeToUtf8Bytes(new{Count=audio?.Count??0,Lines=lines,
+                KanaReadings=engine==LyricTimingEngine.Japanese?JapaneseKana.CanonicalReadings:null});
+            if(header.Length>512*1024)throw new InvalidDataException("打轴原词超过 128 KB。");
+            process=Process.Start(WorkerStartInfo(audio is null))??throw new InvalidDataException(RuntimeError);
+            stderr=WorkerStandardError.DrainAsync(process.StandardError.BaseStream,stderrLifetime.Token);
+            output=ReadOutputAsync(process.StandardOutput,deadline.Token);
             var size=new byte[4];BinaryPrimitives.WriteInt32LittleEndian(size,header.Length);
             var input=process.StandardInput.BaseStream;
             await input.WriteAsync(size,deadline.Token).ConfigureAwait(false);
@@ -388,21 +397,53 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
             if(audio is not null)await WriteAudioAsync(input,audio,deadline.Token).ConfigureAwait(false);
             process.StandardInput.Close();
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-            await errors.ConfigureAwait(false);
             var reply=JsonSerializer.Deserialize<WorkerReply>(await output.ConfigureAwait(false));
             if(reply?.Error=="size")throw new InvalidDataException("歌词和录音过长，无法自动打轴。请手动打轴。");
-            if(process.ExitCode!=0 || reply is null || reply.Error is not null)throw new InvalidDataException(RuntimeError);
+            if(process.ExitCode!=0 || reply is null || reply.Error is not null ||
+               (audio is null?reply.Coverage?.Length:reply.Spans?.Length)!=lines.Length)throw new InvalidDataException(RuntimeError);
             return reply;
         }
-        catch(JsonException){throw new InvalidDataException(RuntimeError);}
-        catch(OperationCanceledException) when(!token.IsCancellationRequested){throw new InvalidDataException("离线分析超时。可继续手动打轴。");}
+        catch(Exception ex)
+        {
+            if(!token.IsCancellationRequested)
+                failure=deadline.IsCancellationRequested?"Worker timed out":$"Worker failed ({ex.GetType().Name})";
+            if(ex is JsonException)throw new InvalidDataException(RuntimeError);
+            if(ex is OperationCanceledException && !token.IsCancellationRequested)
+                throw new InvalidDataException("离线分析超时。可继续手动打轴。");
+            throw;
+        }
         finally
         {
-            if(!process.HasExited)
+            try
             {
-                try{process.Kill(entireProcessTree:true);}catch(InvalidOperationException){}
-                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                try{await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);}catch(OperationCanceledException){}
+                if(process is {HasExited:false})
+                {
+                    try{process.Kill(entireProcessTree:true);}catch(InvalidOperationException) when(process.HasExited){}
+                    using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);
+                }
+            }
+            catch(Exception ex) when(ex is OperationCanceledException or System.ComponentModel.Win32Exception)
+            {
+                failure=$"{failure} Worker cleanup failed ({ex.GetType().Name})".TrimStart();
+            }
+            finally
+            {
+                deadline.Cancel();
+                if(output is not null && !output.IsCompletedSuccessfully)
+                {
+                    // A failed input write can leave the parallel stdout read incomplete.
+                    try{await output.ConfigureAwait(false);}
+                    catch(Exception ex) when(ex is OperationCanceledException or IOException or InvalidDataException){}
+                }
+                stderrLifetime.CancelAfter(TimeSpan.FromSeconds(3));
+                string excerpt=stderr is null?"empty":await stderr.ConfigureAwait(false);
+                if(failure is not null)
+                {
+                    string exitCode=process is {HasExited:true}?process.ExitCode.ToString():"unavailable";
+                    log?.Error("LyricTiming",$"{failure}. Engine={engine} ExitCode={exitCode} ElapsedMs={elapsed.ElapsedMilliseconds} Stderr={excerpt}");
+                }
+                process?.Dispose();
             }
         }
     }
@@ -425,14 +466,16 @@ public sealed class OfflineLyricTiming : IOfflineLyricTiming
 
     static async Task<string> ReadOutputAsync(StreamReader reader,CancellationToken token)
     {
-        var output=new StringBuilder();char[] buffer=new char[2048];
+        var output=new StringBuilder();char[] buffer=new char[2048];bool exceeded=false;
         while(true)
         {
             int n=await reader.ReadAsync(buffer,token).ConfigureAwait(false);
-            if(n==0)return output.ToString();
-            if(output.Length+n>256*1024)throw new InvalidDataException(RuntimeError);
-            output.Append(buffer,0,n);
+            if(n==0)break;
+            exceeded|=output.Length+n>256*1024;
+            if(!exceeded)output.Append(buffer,0,n);
         }
+        if(exceeded)throw new InvalidDataException(RuntimeError);
+        return output.ToString();
     }
     sealed record WorkerReply(LyricTimingSpan?[]? Spans,bool[]? Coverage,string? Error);
 }

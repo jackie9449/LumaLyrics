@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -29,15 +30,16 @@ public partial class MainWindow : Window
     string displayedChineseScript="original";string[] displayOriginalLines=[],displayTranslationLines=[];
     ArtworkPalette? artworkPalette;
     public bool CanRecoverOverlay => tray?.Visible == true;
-    public MainWindow(string? dataDirectory=null)
+    public MainWindow(string? dataDirectory=null) : this(new SettingsStore(dataDirectory)) { }
+    internal MainWindow(SettingsStore store)
     {
-        store=new(dataDirectory);settings=store.Load();UiText.SetLanguage(settings.UiLanguage);AppMotion.SetEnabled(this,true);AppMotion.Configure(settings.ReduceMotion);ThemeManager.Apply(settings.UiTheme,applicationScope:Resources);
+        this.store=store;settings=store.Load();UiText.SetLanguage(settings.UiLanguage);AppMotion.SetEnabled(this,true);AppMotion.Configure(settings.ReduceMotion);ThemeManager.Apply(settings.UiTheme,applicationScope:Resources);
         InitializeComponent();Icon=ApplicationIcon.CreateWindowIcon();AppMotion.SetIsSelected(LyricsNav,true);DataContext=vm;coordinator=new(Dispatcher,store,settings);
         LocalPlaybackShortcut.Attach(this,()=>HandleGlobalShortcut(ShortcutAction.PlayPause));
         BrandLatinSuffix.Visibility=UiText.Language is "en" or "ja"?Visibility.Collapsed:Visibility.Visible;
         ChineseScriptHost.Content=ChineseScriptDisplay.CreateSelector(coordinator);
         FooterActions.SizeChanged+=(_,_)=>ApplyFooterLayout();
-        playbackBridge=new(coordinator);playbackSidebar=new(this,PlaybackQueueHost,playbackBridge.ReadQueueAsync,token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),()=>_=ShowMusicLibraryAsync(),()=>playbackBridge.IsBusy,playbackBridge.PlayQueueAsync,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},playbackBridge.ReorderQueueAsync);PlaybackQueueHost.Child=playbackSidebar.View;playbackBridge.HandoffCompleted+=playbackSidebar.RequestRefresh;SetPlaybackQueueVisible(settings.ShowPlaybackQueue,false);
+        playbackBridge=new(coordinator,log:store.Logger);playbackSidebar=new(this,PlaybackQueueHost,playbackBridge.ReadQueueAsync,token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),()=>_=ShowMusicLibraryAsync(),()=>playbackBridge.IsBusy,playbackBridge.PlayQueueAsync,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},playbackBridge.ReorderQueueAsync);PlaybackQueueHost.Child=playbackSidebar.View;playbackBridge.HandoffCompleted+=playbackSidebar.RequestRefresh;SetPlaybackQueueVisible(settings.ShowPlaybackQueue,false);
         ArtworkBorder.SizeChanged+=(_,_)=>ClipArtwork();Body.SizeChanged+=(_,_)=>ApplyPlaybackLayout();
         ArtworkMat.SizeChanged+=(_,_)=>ClipArtwork();
         overlay=new(this,vm,settings);
@@ -82,6 +84,10 @@ public partial class MainWindow : Window
     void CloseClicked(object sender,RoutedEventArgs e)=>Close();
     async void OnLoaded(object sender,RoutedEventArgs e)
     {
+        var assembly = typeof(MainWindow).Assembly;
+        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version ?? assembly.GetName().Version?.ToString() ?? "unknown";
+        store.Logger.LogStartup(version, AutomaticLyricsMatcher.PolicyVersion, store.Logger.VerboseEnabled);
         NativeWindow.Place(this,settings.MainLeft,settings.MainTop);
         var startupArgs=Environment.GetCommandLineArgs();int uiArg=Array.IndexOf(startupArgs,"--verify-ui");
         int nativeArg=Array.IndexOf(startupArgs,"--verify-native-library-playback");
@@ -96,14 +102,13 @@ public partial class MainWindow : Window
         {
             SetupTray();timer.Stop();
             try{await VerifyUiThemesAsync(startupArgs[uiArg+1]);}
-            catch(Exception ex){store.Log("UI verification: "+ex);Directory.CreateDirectory(startupArgs[uiArg+1]);File.WriteAllText(Path.Combine(startupArgs[uiArg+1],"failure.txt"),ex.ToString());}
+            catch(Exception ex){store.Logger.Error("Verification","UI verification failed",ex);Directory.CreateDirectory(startupArgs[uiArg+1]);File.WriteAllText(Path.Combine(startupArgs[uiArg+1],"failure.txt"),ex.ToString());}
             if(startupArgs.Contains("--exit-after-capture"))await QuitAsync();return;
         }
         SetupTray();
         RegisterHotkeys(); if(settings.OverlayVisible)overlay.Show();
-        try { await coordinator.StartAsync(); } catch(Exception ex) { vm.Status=UiText.T("连接失败，可在诊断页重新连接");store.Log("Start: "+ex.Message); }
+        try { await coordinator.StartAsync(); } catch(Exception ex) { vm.Status=UiText.T("连接失败，可在诊断页重新连接");store.Logger.Error("Playback","Could not start playback coordinator",ex); }
         playbackSidebar.Enable();
-        store.Log("Main window loaded; tray="+CanRecoverOverlay+"; hotkeys="+(string.IsNullOrEmpty(hotkeyError)?"OK":hotkeyError));
         var args=Environment.GetCommandLineArgs();int captureArg=Array.IndexOf(args,"--capture-dir");
         if(captureArg>=0 && captureArg+1<args.Length)
         {
@@ -129,8 +134,9 @@ public partial class MainWindow : Window
             menu.Items.Add(new Forms.ToolStripSeparator());Item(UiText.T("退出"),()=>_=QuitAsync());
             tray.DoubleClick+=(_,_)=>Dispatcher.Invoke(Restore);
             tray.Visible=true;
+            store.Logger.Info("Tray","Notification icon initialized");
         }
-        catch(Exception ex) {DisposeTray();store.Log("Tray: "+ex.Message);vm.Status=UiText.T("托盘不可用，关闭窗口将退出");}
+        catch(Exception ex) {DisposeTray();store.Logger.Warn("Tray","Could not initialize notification icon",ex);vm.Status=UiText.T("托盘不可用，关闭窗口将退出");}
     }
     void DisposeTray()
     {
@@ -175,7 +181,7 @@ public partial class MainWindow : Window
             var translations=displayTranslationLines.Select(t=>LumaLyrics.Windows.ChineseScriptConverter.Convert(t,displayedChineseScript)).ToArray();
             displayOriginalLines=originals;displayTranslationLines=translations;
         }
-        catch(InvalidOperationException ex){store.Log("Chinese script display: "+ex.Message);vm.LyricStatus=UiText.T("简繁转换暂不可用，已按原文显示。");}
+        catch(InvalidOperationException ex){store.Logger.Warn("Lyrics","Chinese script conversion unavailable",ex);vm.LyricStatus=UiText.T("简繁转换暂不可用，已按原文显示。");}
         bool empty=displayed is null || displayed.Instrumental || string.IsNullOrWhiteSpace(displayed.Raw);
         bool instrumental=displayed?.Instrumental==true;
         overlay.SetInstrumental(instrumental);
@@ -290,9 +296,9 @@ public partial class MainWindow : Window
                 image.StreamSource=stream;image.EndInit();image.Freeze();
                 Artwork.Source=image;CoverPlaceholder.Visibility=Visibility.Collapsed;
                 try{artworkPalette=ArtworkPaletteSampler.Extract(image);}
-                catch(Exception ex){store.Log("Artwork palette: "+ex.GetType().Name);}
+                catch(Exception ex){store.Logger.Warn("Artwork","Could not derive cover palette",ex);}
             }
-            catch(Exception ex){store.Log("Artwork decode: "+ex.GetType().Name);}
+            catch(Exception ex){store.Logger.Warn("Artwork","Could not decode cover image",ex);}
         }
         playbackSidebar.View.SetCurrentArtwork(coordinator.ActiveTrack,Artwork.Source);
         ThemeManager.Apply(settings.UiTheme,artworkPalette,animate:!settings.ReduceMotion,applicationScope:Resources);

@@ -9,7 +9,7 @@ namespace LumaLyrics.App;
 public sealed partial class PlaybackCoordinator : IAsyncDisposable
 {
     readonly Dispatcher dispatcher; readonly SettingsStore store;
-    readonly ResilientLyricsProvider provider = new(); readonly LrcParser parser = new();
+    readonly ResilientLyricsProvider provider; readonly LrcParser parser = new();
     readonly ILyricsProvider manualProvider;
     readonly AppleOriginalLyricsReader appleOriginals=new();
     readonly LyricsRepository repository; readonly PlaybackClock clock = new();
@@ -25,6 +25,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     public ArtworkProgress ArtworkStatus {get;private set;}=new(0,0,0,0,0,false,"等待扫描封面");
     public AppSettings Settings { get; }
     public string DataRoot=>store.Root;
+    internal AppLog Logger=>store.Logger;
     public GsmtcPlaybackSource Source { get; }
     public PlaybackSnapshot? Snapshot { get; private set; }
     public Track? ManualTrack { get; private set; }
@@ -41,17 +42,18 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     internal PlaybackCoordinator(Dispatcher dispatcher, SettingsStore store, AppSettings settings,ILyricsProvider? manualProvider)
     {
         this.dispatcher = dispatcher; this.store = store; Settings = settings;
+        provider = new(log:store.Logger);
         this.manualProvider=manualProvider??provider;
         repository = new(Path.Combine(store.Root,"lyrics.db")); Source = new(settings.PreferredSession);
         translations=new(store.Root);TranslationProgress=translations.Progress();StartTranslationInbox();
         LibraryStatus=repository.GetLibraryProgress(settings.AutoPrefetchLibrary?"准备继续后台预缓存":"后台预缓存已关闭");
         using(var artwork=new ArtworkCache(store.Root))ArtworkStatus=artwork.GetProgress();
         Source.Changed += QueueSnapshot;
-        Source.Error += e => dispatcher.BeginInvoke(() => { store.Log(e); LyricsStatus = e; Updated?.Invoke(); });
+        Source.Error += e => dispatcher.BeginInvoke(() => { store.Logger.Warn("Playback","Media session read or control failed"); LyricsStatus = e; Updated?.Invoke(); });
     }
     public async Task StartAsync()
     {
-        try{await Source.StartAsync();}catch(Exception e){store.Log("Playback start: "+e.GetType().Name);LyricsStatus="播放连接暂不可用，资料库仍可后台预缓存";Updated?.Invoke();}
+        try{await Source.StartAsync();}catch(Exception e){store.Logger.Error("Playback","Could not connect to media sessions",e);LyricsStatus="播放连接暂不可用，资料库仍可后台预缓存";Updated?.Invoke();}
         if(Settings.OnlineLookup&&Settings.AutoPrefetchLibrary)File.Delete(LibraryPrefetcher.PausePath(Path.Combine(store.Root,"lyrics.db")));StartLibraryPrefetch();
         libraryMonitor=Task.Run(async()=>
         {
@@ -77,7 +79,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     void StartLyricsPrefetch(string path)
     {
         libraryCancellation?.Dispose();libraryCancellation=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);var token=libraryCancellation.Token;
-        var prefetcher=new LibraryPrefetcher(Path.Combine(store.Root,"lyrics.db"),LibraryPrefetchProvider??provider,()=>foregroundLookupActive);
+        var prefetcher=new LibraryPrefetcher(Path.Combine(store.Root,"lyrics.db"),LibraryPrefetchProvider??provider,()=>foregroundLookupActive,log:store.Logger);
         prefetcher.Progress+=progress=>{if(!disposed)dispatcher.BeginInvoke(()=>{LibraryStatus=progress;Updated?.Invoke();});};
         prefetcher.Cached+=track=>{if(!disposed)_=dispatcher.BeginInvoke(()=>{if(disposed)return;InvalidateWorkspace();if(Snapshot is { } s && TrackMetadata.FromAppleSession(s.Track).Fingerprint==track.Fingerprint && Binding?.Manual!=true){var b=repository.Find(s.Track);if(b is not null && b.Id!=Binding?.Id)Apply(b);}});};
         libraryTask=Task.Run(async()=>{try{await prefetcher.RunAsync(path,token);}catch(Exception e){if(!disposed)_=dispatcher.BeginInvoke(()=>{LibraryStatus=LibraryStatus with{Running=false,Message="资料库扫描失败："+e.Message};Updated?.Invoke();});}},token);
@@ -199,7 +201,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
             if(!disposed && serial==artworkRequestVersion && Snapshot?.SessionId==expected.SessionId && Snapshot.Generation==expected.Generation && Snapshot.Revision==expected.Revision)ArtworkChanged?.Invoke(bytes);
         }
         catch(OperationCanceledException){}
-        catch (Exception e) { store.Log("Artwork: " + e.GetType().Name); }
+        catch (Exception e) { store.Logger.Warn("Artwork","Could not load playback artwork",e); }
     }
     async Task LoadManualArtworkAsync(Track expected)
     {
@@ -210,7 +212,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
             if(!disposed && serial==artworkRequestVersion && Snapshot is null && ManualTrack==expected)ArtworkChanged?.Invoke(cached?.Bytes);
         }
         catch(OperationCanceledException){}
-        catch(Exception e){store.Log("Manual artwork: "+e.GetType().Name);}
+        catch(Exception e){store.Logger.Warn("Artwork","Could not load artwork for manual selection",e);}
     }
     public Task RefreshArtworkAsync()=>Snapshot is { } s?LoadArtworkAsync(s):ManualTrack is { } track?LoadManualArtworkAsync(track):Task.CompletedTask;
     void SetManualTrack(Track track)
@@ -255,7 +257,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
             ApplyAutomaticLookupResult(s.Track,results);
         }
         catch (OperationCanceledException) { }
-        catch (Exception e) { if (Current()) { var reason=e is LyricsProviderException ? e.Message : "歌词加载失败，可重试或导入";if(Binding?.StaticFallback!=true)LyricsStatus=reason; if(e is LyricsProviderException or HttpRequestException)repository.RecordLookupFailure(s.Track,reason,true,false);store.Log("Lookup: " + e.GetType().Name+" "+e.Message); Updated?.Invoke(); } }
+        catch (Exception e) { if (Current()) { var reason=e is LyricsProviderException ? e.Message : "歌词加载失败，可重试或导入";if(Binding?.StaticFallback!=true)LyricsStatus=reason; if(e is LyricsProviderException or HttpRequestException)repository.RecordLookupFailure(s.Track,reason,true,false);store.Logger.Error("Lyrics","Foreground lyric lookup failed",e); Updated?.Invoke(); } }
         finally{if(requests.IsCurrent(serial))foregroundLookupActive=false;}
     }
     internal void ApplyAutomaticLookupResult(Track track,IReadOnlyList<LyricsCandidate> results)
@@ -344,7 +346,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     {
         clock.Invalidate();
         try{await Source.ReconnectAsync();}
-        catch(Exception e){store.Log("Reconnect: "+e.GetType().Name);LyricsStatus="重新连接失败，请确认 Apple Music 已打开";Updated?.Invoke();}
+        catch(Exception e){store.Logger.Warn("Playback","Could not reconnect to the media session",e);LyricsStatus="重新连接失败，请确认 Apple Music 已打开";Updated?.Invoke();}
     }
     public void Resume() => _ = ReconnectAsync();
     public async ValueTask DisposeAsync()

@@ -38,17 +38,19 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         public readonly Dictionary<AppleLocalizedRelease,CachedRelease> CheckedReleases=new();
     }
     SessionCache sessionCache=new();
+    readonly AppLog? log;
     readonly SemaphoreSlim albumGate=new(1,1);
     readonly HttpClient client;readonly SemaphoreSlim gate=new(1,1);readonly TimeSpan interval;DateTimeOffset next;
     long rateRetryTicks;
     internal bool IsRateLimited=>DateTimeOffset.UtcNow.UtcTicks<Interlocked.Read(ref rateRetryTicks);
-    public NetEaseTranslationProvider(HttpMessageHandler? handler=null,TimeSpan? minimumInterval=null,HttpMessageHandler? appleCatalogHandler=null)
+    public NetEaseTranslationProvider(HttpMessageHandler? handler=null,TimeSpan? minimumInterval=null,HttpMessageHandler? appleCatalogHandler=null,AppLog? log=null)
     {
+        this.log=log;
         interval=minimumInterval??TimeSpan.FromSeconds(1);
         client=handler is null?new():new(handler);client.BaseAddress=new("https://music.163.com/");client.Timeout=TimeSpan.FromSeconds(20);
         client.DefaultRequestHeaders.UserAgent.ParseAdd("LumaLyrics/0.15.0 (https://github.com/jackie9449/LumaLyrics)");
         client.DefaultRequestHeaders.Referrer=client.BaseAddress;
-        if(handler is null || appleCatalogHandler is not null)appleCatalog=new(appleCatalogHandler);
+        if(handler is null || appleCatalogHandler is not null)appleCatalog=new(appleCatalogHandler,log);
     }
     async Task<JsonDocument> GetAsync(string uri,CancellationToken token)
     {
@@ -65,9 +67,14 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             {
                 next=response.Headers.RetryAfter?.Date??DateTimeOffset.UtcNow+(response.Headers.RetryAfter?.Delta??TimeSpan.FromMinutes(1));
                 Interlocked.Exchange(ref rateRetryTicks,next.UtcTicks);
+                log?.Warn("NetEase",$"HTTP 429 rate limit, retry in {Math.Max(0,Math.Ceiling((next-DateTimeOffset.UtcNow).TotalSeconds))} seconds.");
                 throw new LyricsProviderException("中文译文来源暂时限流，稍后重试。",429);
             }
-            if(!response.IsSuccessStatusCode)throw new LyricsProviderException($"中文译文来源暂不可用（{(int)response.StatusCode}）。",(int)response.StatusCode);
+            if(!response.IsSuccessStatusCode)
+            {
+                log?.Warn("NetEase",$"Request returned HTTP {(int)response.StatusCode}.");
+                throw new LyricsProviderException($"中文译文来源暂不可用（{(int)response.StatusCode}）。",(int)response.StatusCode);
+            }
             if(response.Content.Headers.ContentLength>2*1024*1024)throw new LyricsProviderException("译文响应超过 2 MB。");
             using var input=await response.Content.ReadAsStreamAsync(token);using var output=new MemoryStream();var buffer=new byte[8192];int count;
             while((count=await input.ReadAsync(buffer,token))>0){if(output.Length+count>2*1024*1024)throw new LyricsProviderException("译文响应超过 2 MB。");await output.WriteAsync(buffer.AsMemory(0,count),token);}
@@ -76,8 +83,21 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             try{CheckCode(document.RootElement);return document;}
             catch{document.Dispose();throw;}
         }
-        catch(TaskCanceledException) when(!token.IsCancellationRequested){throw new LyricsProviderException("中文译文查询超时，稍后重试。");}
-        catch(HttpRequestException){throw new LyricsProviderException("无法连接中文译文来源，稍后重试。");}
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("NetEase","Request timed out.");
+            throw new LyricsProviderException("中文译文查询超时，稍后重试。");
+        }
+        catch(HttpRequestException)
+        {
+            log?.Warn("NetEase","Network request failed.");
+            throw new LyricsProviderException("无法连接中文译文来源，稍后重试。");
+        }
+        catch(IOException)
+        {
+            log?.Warn("NetEase","Failed to read the network response.");
+            throw;
+        }
         finally{gate.Release();}
     }
 
@@ -91,10 +111,11 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
                 || Integer(album,"size")<=0 || HasSongs(root) || HasSongs(album))return detail;
 
             detail.Dispose();
+            log?.Warn("NetEase","Album detail returned no songs, falling back to api/v1/album/{id}.");
         }
         catch(LyricsProviderException ex) when(ex.StatusCode==-462)
         {
-            // Some albums are only available through v1.
+            log?.Warn("NetEase","Album detail returned code -462, falling back to api/v1/album/{id}.");
         }
         return await GetAsync($"api/v1/album/{albumId}",token);
     }
@@ -317,6 +338,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         {
             next=DateTimeOffset.UtcNow.AddMinutes(1);
             Interlocked.Exchange(ref rateRetryTicks,next.UtcTicks);
+            log?.Warn("NetEase",$"JSON rate limit code {n}, retry in 60 seconds.");
         }
         if(n!=200)throw new LyricsProviderException($"歌词与译文来源未返回成功结果（{n}），未保存内容。",n);
     }

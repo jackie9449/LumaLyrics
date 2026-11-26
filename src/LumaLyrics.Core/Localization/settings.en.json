@@ -1,4 +1,7 @@
 {
+  "打开日志目录": "Open log folder",
+  "最近错误与告警": "Recent errors and warnings",
+  "暂无错误或告警": "No errors or warnings",
   "\n校对记录已保存到个人资料。文字一致不代表时间轴或译文含义已核实。": "\nReview saved to your personal data. Matching text does not verify timing or translation accuracy.",
   "\n有 {0} 项待补齐，详见个人资料清单。": "\n{0} items need attention. See the personal data manifest.",
   " · 系统已关闭界面动画": " · System animations are disabled",

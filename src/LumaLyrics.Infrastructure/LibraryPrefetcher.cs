@@ -9,7 +9,7 @@ public sealed record LibraryProgress(int Total,int Cached,int Unavailable,int Er
     public int Pending=>Math.Max(0,Total-Cached-Unavailable-Errors-Manual);
     public override string ToString()=>$"资料库 {Total} 首 · 动态歌词 {Synced} · 纯音乐 {Instrumental} · 手动保留 {Manual}\n待处理 {Pending} · 待补齐 {Unavailable} · 网络待重试 {Errors}\n{Message}";
 }
-public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provider,Func<bool>? foregroundBusy=null,TimeSpan? pacing=null)
+public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provider,Func<bool>? foregroundBusy=null,TimeSpan? pacing=null,AppLog? log=null)
 {
     const int BatchConcurrency=3;
     public static string PausePath(string databasePath)=>Path.Combine(Path.GetDirectoryName(Path.GetFullPath(databasePath))!,"library-prefetch.pause");
@@ -29,17 +29,32 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
     public event Action<Track>? Cached;
     public async Task RunAsync(string libraryPath,CancellationToken token,int? maximum=null)
     {
+        long started=Environment.TickCount64;
         using var repository=new LyricsRepository(databasePath);
         FileStream lease;
         try{lease=new FileStream(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(databasePath))!,"library-prefetch.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
-        catch(IOException){Progress?.Invoke(repository.GetLibraryProgress("其他实例正在后台预缓存，本实例避免重复请求",true));return;}
+        catch(IOException)
+        {
+            log?.Warn("Prefetch","Library prefetch lease is busy.");
+            Progress?.Invoke(repository.GetLibraryProgress("其他实例正在后台预缓存，本实例避免重复请求",true));
+            return;
+        }
         using var heldLease=lease;
         using var pause=new LibraryPauseMonitor(databasePath,token);
         var runToken=pause.Token;
         string pausePath=PausePath(databasePath);
+        int processed=0,synced=0,instrumental=0,unavailable=0,errors=0;
+        string stopReason="failed";
         try
         {
-            var snapshot=await Task.Run(()=>new AppleMusicLibraryReader().Read(libraryPath),runToken);
+            LibrarySnapshot snapshot;
+            try{snapshot=await Task.Run(()=>new AppleMusicLibraryReader().Read(libraryPath),runToken);}
+            catch(Exception ex) when(ex is not OperationCanceledException)
+            {
+                stopReason="scan-failed";
+                log?.Warn("Prefetch",$"Library scan failed ({ex.GetType().Name}).");
+                throw;
+            }
             repository.SyncLibrary(snapshot,runToken);
             foreach(var item in repository.GetLibraryQueue(cachedOnly:true))
             {
@@ -54,23 +69,26 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                 runToken.ThrowIfCancellationRequested();
                 if(!KeepLocalBinding(item,repository.FindReadOnly(item.Track)))eligible.Add(item);
             }
-            int processed=0,consecutiveErrors=0;
+            int consecutiveErrors=0;
             long lastProgress=Environment.TickCount64;
             // The fingerprint omits duration. Keep different lengths eligible for their own lookup.
             var recordings=eligible.GroupBy(item=>(TrackMetadata.FromAppleSession(item.Track).Fingerprint,item.Track.DurationMs)).ToArray();
+            log?.Info("Prefetch",$"Run started: active={snapshot.Tracks.Count}, eligible={eligible.Count}, unique={recordings.Length}.");
             var exactMisses=new Dictionary<(string Fingerprint,double? DurationMs),LyricsLookupResult>();
             var resolved=new HashSet<(string Fingerprint,double? DurationMs)>();
             var staged=provider as ResilientLyricsProvider;
             var interval=pacing??(staged is null?TimeSpan.FromMilliseconds(200):TimeSpan.Zero);
+            bool sweepRateLimited=false;
             if(staged is not null && recordings.Length>1 && (!maximum.HasValue || maximum.Value>1))
             {
                 foreach(var recording in recordings)
                 {
                     CheckRun();
-                    if((maximum.HasValue && processed>=maximum.Value) || staged.IsPrimaryRateLimited)break;
+                    if(maximum.HasValue && processed>=maximum.Value)break;
+                    if(staged.IsPrimaryRateLimited){sweepRateLimited=true;break;}
                     await WaitForPlaybackAsync(runToken);
                     CheckRun();
-                    if(staged.IsPrimaryRateLimited)break;
+                    if(staged.IsPrimaryRateLimited){sweepRateLimited=true;break;}
                     var track=recording.First().Track;
                     var exact=await staged.LookupExactAsync(track,runToken);
                     CheckRun();
@@ -82,10 +100,11 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                         ReportProgress(fast:true);
                     }
                     else if(exact is not null)exactMisses.Add(recording.Key,exact);
-                    if(staged.IsPrimaryRateLimited)break;
+                    if(staged.IsPrimaryRateLimited){sweepRateLimited=true;break;}
                     await Task.Delay(interval,runToken);
                 }
             }
+            log?.Info("Prefetch",$"Pass 1 fast sweep: resolved={resolved.Count}, stoppedByRateLimit={sweepRateLimited}.");
 
             var remaining=recordings.Where(recording=>!resolved.Contains(recording.Key)).ToArray();
             int slots=maximum is {} limit?Math.Min(remaining.Length,Math.Max(0,limit-processed)):remaining.Length;
@@ -98,7 +117,12 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
             bool pausedByFile=false,tooManyErrors=false,rateLimitedAllSources=false;
             await Task.WhenAll(Enumerable.Range(0,workerCount).Select(_=>CompleteAsync()));
             token.ThrowIfCancellationRequested();
-            Report(repository.GetLibraryProgress(pausedByFile || runToken.IsCancellationRequested || File.Exists(pausePath)
+            bool paused=pausedByFile || runToken.IsCancellationRequested || File.Exists(pausePath);
+            stopReason=paused?"paused":rateLimitedAllSources?"rate-limit":tooManyErrors?"consecutive-errors"
+                :slots<remaining.Length?"maximum":"completed";
+            if(rateLimitedAllSources)log?.Warn("Prefetch","All lyric sources are rate limited, stopping this run.");
+            if(tooManyErrors)log?.Warn("Prefetch",$"Stopping after {consecutiveErrors} consecutive lookup errors.");
+            Report(repository.GetLibraryProgress(paused
                 ?"已暂停，下次从本地记录继续"
                 :rateLimitedAllSources?"歌词来源均暂时限流，稍后自动重试"
                 :tooManyErrors?"歌词服务连续失败，暂停本轮并稍后自动重试":"本轮完成；未找到及网络失败项目稍后自动重试",false));
@@ -151,6 +175,7 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                                     if(repository.IsCurrentLibraryMember(item) && !KeepLocalBinding(item,repository.FindReadOnly(item.Track)))
                                         repository.SetLibraryState(item,"Error",error.Message);
                                 consecutiveErrors++;
+                                errors++;
                             }
                             processed++;
                             if(consecutiveErrors>=4)
@@ -212,6 +237,10 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                         candidates.Count==0,expectedLibrary:item);
                 }
                 if(saved is {Manual:false} && (selected is not null || saved.StaticFallback))Cached?.Invoke(track);
+                if(selected?.Candidate.Instrumental==true)instrumental++;
+                else if(selected is not null)synced++;
+                else if(LyricsLookupDiagnosis.Unavailable(candidates))errors++;
+                else unavailable++;
             }
             bool KeepLocalBinding(LibraryQueueItem item,LyricsBinding? binding,string? detail=null)
             {
@@ -230,7 +259,15 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                 lastProgress=Environment.TickCount64;
             }
         }
-        catch(OperationCanceledException){Report(repository.GetLibraryProgress("已暂停，下次从本地记录继续",false));}
+        catch(OperationCanceledException)
+        {
+            stopReason=token.IsCancellationRequested?"cancelled":"paused";
+            Report(repository.GetLibraryProgress("已暂停，下次从本地记录继续",false));
+        }
+        finally
+        {
+            log?.Info("Prefetch",$"Run finished: processed={processed}, synced={synced}, instrumental={instrumental}, unavailable={unavailable}, errors={errors}, stopReason={stopReason}, elapsedMs={Environment.TickCount64-started}.");
+        }
     }
     public static bool QualityOf(LyricsBinding binding,Track track)
     {

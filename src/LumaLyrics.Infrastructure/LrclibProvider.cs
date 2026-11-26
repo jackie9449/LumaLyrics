@@ -7,14 +7,16 @@ public sealed class LyricsProviderException(string message,int? statusCode=null)
 public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearch, IAutomaticLyricsSearch, IDisposable
 {
     readonly HttpClient client;
+    readonly AppLog? log;
     readonly SemaphoreSlim gate = new(1);
     readonly bool searchOnly;readonly TimeSpan minimumInterval;
     long searchRetryTicks,rateRetryTicks;
     internal bool IsRateLimited => DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref rateRetryTicks);
     DateTimeOffset nextRequest;
-    public LrclibProvider(HttpMessageHandler? handler = null,bool searchOnly=false,TimeSpan? minimumInterval=null)
+    public LrclibProvider(HttpMessageHandler? handler = null,bool searchOnly=false,TimeSpan? minimumInterval=null,AppLog? log=null)
     {
         this.searchOnly=searchOnly;this.minimumInterval=minimumInterval??TimeSpan.FromSeconds(1);
+        this.log=log;
         client = handler is null ? new() : new(handler);
         client.BaseAddress = new("https://lrclib.net/api/"); client.Timeout = TimeSpan.FromSeconds(15);
         client.DefaultRequestHeaders.UserAgent.ParseAdd("LumaLyrics/0.15.0 (https://github.com/jackie9449/LumaLyrics)");
@@ -35,33 +37,72 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
                     var started = DateTimeOffset.UtcNow;
                     nextRequest = started + minimumInterval;
                     using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
-                    if (response.StatusCode == HttpStatusCode.NotFound) return null;
+                    if (response.StatusCode == HttpStatusCode.NotFound)
+                    {
+                        log?.Warn("LRCLIB","HTTP 404, no match.");
+                        return null;
+                    }
                     if (response.StatusCode == HttpStatusCode.TooManyRequests)
                     {
                         var retry = response.Headers.RetryAfter;
-                        nextRequest = (retry?.Date ?? DateTimeOffset.UtcNow + (retry?.Delta ?? TimeSpan.FromSeconds(30))).AddMilliseconds(Random.Shared.Next(20,250));
+                        var now=DateTimeOffset.UtcNow;
+                        var retryAt=retry?.Date??now+(retry?.Delta??TimeSpan.FromSeconds(30));
+                        nextRequest=retryAt.AddMilliseconds(Random.Shared.Next(20,250));
                         Interlocked.Exchange(ref rateRetryTicks,nextRequest.UtcTicks);token.ThrowIfCancellationRequested();
+                        log?.Warn("LRCLIB",$"HTTP 429 rate limit, retry in {Math.Max(0,Math.Ceiling((retryAt-now).TotalSeconds))} seconds.");
                         throw new LyricsProviderException("歌词服务暂时限流，请稍后重试。",429);
                     }
                     if ((int)response.StatusCode >= 500)
                     {
                         var retry=response.Headers.RetryAfter;nextRequest=retry?.Date??DateTimeOffset.UtcNow+(retry?.Delta??TimeSpan.FromSeconds(2));
-                        if(search){Interlocked.Exchange(ref searchRetryTicks,DateTimeOffset.UtcNow.AddSeconds(Math.Max(30,(nextRequest-DateTimeOffset.UtcNow).TotalSeconds)).UtcTicks);throw new LyricsProviderException("LRCLIB 搜索暂时繁忙，精确匹配和其他来源仍会继续查询。",(int)response.StatusCode);}
-                        if(attempt==0)continue;
+                        if(search)
+                        {
+                            double backoff=Math.Max(30,(nextRequest-DateTimeOffset.UtcNow).TotalSeconds);
+                            Interlocked.Exchange(ref searchRetryTicks,DateTimeOffset.UtcNow.AddSeconds(backoff).UtcTicks);
+                            log?.Warn("LRCLIB",$"Search returned HTTP {(int)response.StatusCode}, backing off for {Math.Ceiling(backoff)} seconds.");
+                            throw new LyricsProviderException("LRCLIB 搜索暂时繁忙，精确匹配和其他来源仍会继续查询。",(int)response.StatusCode);
+                        }
+                        if(attempt==0)
+                        {
+                            log?.Warn("LRCLIB",$"Exact lookup returned HTTP {(int)response.StatusCode}, retrying.");
+                            continue;
+                        }
                     }
-                    if (!response.IsSuccessStatusCode) throw new LyricsProviderException($"歌词服务错误（{(int)response.StatusCode}）。",(int)response.StatusCode);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        log?.Warn("LRCLIB",$"Request returned HTTP {(int)response.StatusCode}.");
+                        throw new LyricsProviderException($"歌词服务错误（{(int)response.StatusCode}）。",(int)response.StatusCode);
+                    }
                     if (response.Content.Headers.ContentLength > 2 * 1024 * 1024) throw new LyricsProviderException("歌词响应超过 2 MB。");
                     using var stream = await response.Content.ReadAsStreamAsync(token);
                     using var output = new MemoryStream(); var buffer = new byte[8192]; int count;
                     while ((count = await stream.ReadAsync(buffer, token)) > 0) { if (output.Length + count > 2 * 1024 * 1024) throw new LyricsProviderException("歌词响应超过 2 MB。"); await output.WriteAsync(buffer.AsMemory(0, count), token); }
                     return System.Text.Encoding.UTF8.GetString(output.ToArray());
                 }
-                catch (HttpRequestException) when (attempt == 0) { nextRequest = DateTimeOffset.UtcNow.AddSeconds(2); }
-                catch (TaskCanceledException) when (!token.IsCancellationRequested) { throw new LyricsProviderException("歌词查询超时，可手动重试。"); }
+                catch (HttpRequestException) when (attempt == 0)
+                {
+                    log?.Warn("LRCLIB","Network request failed, retrying in 2 seconds.");
+                    nextRequest=DateTimeOffset.UtcNow.AddSeconds(2);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    log?.Warn("LRCLIB","Request timed out.");
+                    throw new LyricsProviderException("歌词查询超时，可手动重试。");
+                }
             }
             throw new LyricsProviderException("无法连接歌词服务，请检查网络。");
         }
-        catch (HttpRequestException) { nextRequest = DateTimeOffset.UtcNow.AddSeconds(2); throw new LyricsProviderException("无法连接歌词服务，请检查网络。"); }
+        catch (HttpRequestException)
+        {
+            log?.Warn("LRCLIB","Network request failed after retry.");
+            nextRequest=DateTimeOffset.UtcNow.AddSeconds(2);
+            throw new LyricsProviderException("无法连接歌词服务，请检查网络。");
+        }
+        catch (IOException)
+        {
+            log?.Warn("LRCLIB","Failed to read the network response.");
+            throw;
+        }
         finally { gate.Release(); }
     }
     internal static LyricsCandidate Parse(JsonElement e)

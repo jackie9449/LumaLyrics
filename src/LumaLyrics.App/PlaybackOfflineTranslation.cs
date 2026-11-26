@@ -46,11 +46,11 @@ public sealed partial class PlaybackCoordinator
                 ReportOffline("正在下载并校验离线组件…",request);
                 await offlineInstallation.PrepareAsync(new OfflineProgressSink<(int Done,int Total)>(p=>ReportOffline(UiText.F($"离线组件 {p.Done}/{p.Total}"),request)),token,repair:true,language:source);
                 // Self-authored startup probe; never pass personal lyrics during setup.
-                await using(var probe=new ArgosEngine(offlineInstallation))foreach(string code in ArgosLanguages.Supported.Where(c=>source=="auto"||c==source))await probe.TranslateAsync([ArgosLanguages.ProbeText(code)],code,token);
+                await using(var probe=new ArgosEngine(offlineInstallation,log:store.Logger))foreach(string code in ArgosLanguages.Supported.Where(c=>source=="auto"||c==source))await probe.TranslateAsync([ArgosLanguages.ProbeText(code)],code,token);
                 ReportOffline("所选离线语言已就绪。",request,offlineInstallation.ReadyFor(source));
             }
             catch(OperationCanceledException){ReportOffline("已暂停离线准备，已完成内容保留。",request);}
-            catch(Exception e){store.Log("Offline setup: "+e.GetType().Name);ReportOffline("离线准备失败，请检查网络后重试。",request);}
+            catch(Exception e){store.Logger.Error("OfflineTranslation","Could not prepare offline translation",e);ReportOffline("离线准备失败，请检查网络后重试。",request);}
         },token);NotifyOfflineCompletion(offlineTask,request);OfflineChanged?.Invoke();
     }
     public void PauseOfflineTranslation(){offlineCancellation?.Cancel();ReportOffline("正在暂停离线翻译…",offlineVersion);}
@@ -82,7 +82,7 @@ public sealed partial class PlaybackCoordinator
             {
                 if(offlineEngineFactory is null && !offlineInstallation.ReadyFor(OfflineSourceLanguage)){OfflineReady=false;throw new InvalidDataException("Offline engine not prepared");}
                 var flow=new OfflineTranslationWorkflow(store.Root,TextLanguageDetector.Detect,()=>Settings.LibraryPath==source);flow.Enqueue(selected);
-                await using var engine=offlineEngineFactory?.Invoke()??new ArgosEngine(offlineInstallation);
+                await using var engine=offlineEngineFactory?.Invoke()??new ArgosEngine(offlineInstallation,log:store.Logger);
                 await flow.RunAsync(engine,new OfflineProgressSink<OfflineTranslationProgress>(p=>dispatcher.BeginInvoke(()=>
                 {
                     if(disposed||request!=offlineVersion)return;OfflineProgress=p;OfflineMessage=OfflineSummary;
@@ -92,7 +92,7 @@ public sealed partial class PlaybackCoordinator
                 ReportOffline("本轮离线机翻完成。失败项目可重新选择生成。",request);
             }
             catch(OperationCanceledException){ReportOffline("离线翻译已暂停，可继续未完成歌曲。",request);}
-            catch(Exception e){store.Log("Offline translation: "+e.GetType().Name);ReportOffline("离线翻译未完成，请检查组件或重新选择歌曲。",request);}
+            catch(Exception e){store.Logger.Error("OfflineTranslation","Offline translation workflow failed",e);ReportOffline("离线翻译未完成，请检查组件或重新选择歌曲。",request);}
         },token);NotifyOfflineCompletion(offlineTask,request);OfflineChanged?.Invoke();
     }
     async Task StopOfflineAsync(){offlineCancellation?.Cancel();if(offlineTask is not null)try{await offlineTask;}catch(OperationCanceledException){}offlineCancellation?.Dispose();}

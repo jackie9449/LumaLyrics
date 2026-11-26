@@ -62,12 +62,8 @@ public sealed partial class NetEaseTranslationProvider
             try
             {
                 AppleLocalizedRelease? apple;
-                using(var appleBudget=CancellationTokenSource.CreateLinkedTokenSource(token))
-                {
-                    appleBudget.CancelAfter(TimeSpan.FromSeconds(25));
-                    apple=await appleCatalog.FindAsync(track,appleBudget.Token);
-                    appleBudget.Token.ThrowIfCancellationRequested();
-                }
+                try{apple=await appleCatalog.FindAsync(track,token);}
+                catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
                 if(apple is null)return default;
 
                 // Reuse evidence for the verified Apple edition. A track absent from the
@@ -86,7 +82,11 @@ public sealed partial class NetEaseTranslationProvider
             }
             finally{releaseGate.Release();}
         }
-        catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("NetEase","Localized release lookup timed out.");
+            return new(null,true);
+        }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or LyricsProviderException)
         {
             token.ThrowIfCancellationRequested();

@@ -199,12 +199,40 @@ public sealed class DiagnosticsWindow : Window
     {
         Title=UiText.T("浮光歌词 · 诊断");var p=DialogUi.Panel(this,UiText.T("连接与诊断"),UiText.T("查看媒体时钟、歌词时间轴和本机连接状态。"),embedded);
         var text=new TextBox{IsReadOnly=true,AcceptsReturn=true,Height=220,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};p.Children.Add(text);
-        void Refresh(){var s=c.Snapshot;text.Text=UiText.F($"系统：{Environment.OSVersion}\n来源：{s?.SessionId ?? UiText.T("未发现 Apple Music")}\n会话代次：{s?.Generation} / 曲目修订：{s?.Revision}\n原始位置：{s?.PositionMs} ms\n时间轴更新：{s?.TimelineUtc:O}\n插值位置：{c.Position:F0} ms\n快照年龄：{(s is null?0:System.Diagnostics.Stopwatch.GetElapsedTime(s.MonotonicTicks).TotalMilliseconds):F0} ms\n歌词偏移（文件 / 歌曲 / 全局）：{c.Document?.FileOffsetMs} / {c.Binding?.OffsetMs} / {c.Settings.GlobalOffsetMs} ms\n质量：{c.Quality}\nSeek：{s?.CanSeek}\n快捷键：{UiText.Status(hotkeyError ?? UiText.T("已注册"))}\n数据目录：{store.Root}\n歌词状态：{UiText.Status(c.LyricsStatus)}");}
+        var issues = new TextBox
+        {
+            IsReadOnly = true, AcceptsReturn = true, Height = 116, TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        void Refresh()
+        {
+            var s=c.Snapshot;text.Text=UiText.F($"系统：{Environment.OSVersion}\n来源：{s?.SessionId ?? UiText.T("未发现 Apple Music")}\n会话代次：{s?.Generation} / 曲目修订：{s?.Revision}\n原始位置：{s?.PositionMs} ms\n时间轴更新：{s?.TimelineUtc:O}\n插值位置：{c.Position:F0} ms\n快照年龄：{(s is null?0:System.Diagnostics.Stopwatch.GetElapsedTime(s.MonotonicTicks).TotalMilliseconds):F0} ms\n歌词偏移（文件 / 歌曲 / 全局）：{c.Document?.FileOffsetMs} / {c.Binding?.OffsetMs} / {c.Settings.GlobalOffsetMs} ms\n质量：{c.Quality}\nSeek：{s?.CanSeek}\n快捷键：{UiText.Status(hotkeyError ?? UiText.T("已注册"))}\n数据目录：{store.Root}\n歌词状态：{UiText.Status(c.LyricsStatus)}");
+            var recent = store.Logger.RecentIssues();
+            issues.Text = recent.Count == 0 ? UiText.T("暂无错误或告警") : string.Join(Environment.NewLine, recent.Reverse());
+        }
         Refresh();var sources=DialogUi.Choice(p,UiText.T("可用媒体来源（只在明确选择时切换）"),c.Source.SessionIds.ToArray(),c.Source.SelectedId ?? "");
         DialogUi.Button(p,UiText.T("使用所选来源"),async()=>{if(sources.SelectedItem is string id){c.Settings.PreferredSession=id;c.SaveSettings();await c.Source.SelectAsync(id);Refresh();}});
         DialogUi.Button(p,UiText.T("重新连接"),async()=>{await c.ReconnectAsync();Refresh();});
         DialogUi.Button(p,UiText.T("打开本地数据目录"),()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",store.Root){UseShellExecute=true}));
         DialogUi.Button(p,UiText.T("刷新诊断"),Refresh);
+        DialogUi.Button(p,UiText.T("打开日志目录"),()=>
+        {
+            try
+            {
+                var directory = Directory.CreateDirectory(store.Logger.LogDirectory);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe")
+                    { UseShellExecute = true, ArgumentList = { directory.FullName } })?.Dispose();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                store.Logger.Warn("Diagnostics","Could not open the log directory",ex);
+                Refresh();
+            }
+        });
+        var heading = new TextBlock { Text = UiText.T("最近错误与告警"), Margin = new(0,16,0,4) };
+        System.Windows.Automation.AutomationProperties.SetLabeledBy(issues, heading);
+        p.Children.Add(heading);
+        p.Children.Add(issues);
     }
 }
 public sealed class LibraryWindow : Window

@@ -20,6 +20,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
     static readonly RequestLimiter LiveRequests=new(TimeSpan.FromSeconds(3.2));
     readonly RequestLimiter requests;
     readonly HttpClient client;
+    readonly AppLog? log;
     readonly SemaphoreSlim cacheGate=new(1,1);
     Cache cache=new();
 
@@ -29,8 +30,9 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         public readonly Dictionary<(string Fingerprint,double? DurationMs),DateTimeOffset> Misses=new();
     }
 
-    internal AppleReleaseCatalog(HttpMessageHandler? handler)
+    internal AppleReleaseCatalog(HttpMessageHandler? handler,AppLog? log=null)
     {
+        this.log=log;
         requests=handler is null?LiveRequests:new(TimeSpan.Zero);
         client=handler is null?new HttpClient():new HttpClient(handler);
         client.BaseAddress=new("https://itunes.apple.com/");
@@ -39,6 +41,44 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
     }
 
     internal async Task<AppleLocalizedRelease?> FindAsync(Track track,CancellationToken token)
+    {
+        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(25));
+        try
+        {
+            var release=await FindWithinBudgetAsync(track,budget.Token);
+            budget.Token.ThrowIfCancellationRequested();
+            return release;
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("AppleCatalog",budget.IsCancellationRequested?"Localized release lookup timed out.":"Catalog request timed out.");
+            throw;
+        }
+        catch(HttpRequestException ex)
+        {
+            string message=ex.StatusCode switch
+            {
+                HttpStatusCode.TooManyRequests=>"HTTP 429 rate limit.",
+                {} status=>$"Request returned HTTP {(int)status}.",
+                null=>"Network request failed."
+            };
+            log?.Warn("AppleCatalog",message);
+            throw;
+        }
+        catch(JsonException)
+        {
+            log?.Warn("AppleCatalog","Invalid catalog JSON response.");
+            throw;
+        }
+        catch(IOException)
+        {
+            log?.Warn("AppleCatalog","Failed to read the network response.");
+            throw;
+        }
+    }
+
+    async Task<AppleLocalizedRelease?> FindWithinBudgetAsync(Track track,CancellationToken token)
     {
         track=TrackMetadata.FromAppleSession(track);
         var current=Volatile.Read(ref cache);

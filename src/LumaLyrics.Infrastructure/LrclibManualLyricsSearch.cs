@@ -25,7 +25,11 @@ public sealed partial class LrclibProvider
                 if(automatic && AutomaticLyricsMatcher.Select(query,ManualLyricsSearch.Candidates(query,found)) is {Candidate.Instrumental:false})break;
             }
         }
-        catch(OperationCanceledException) when(!token.IsCancellationRequested){unavailable.Add("LRCLIB（搜索超时）");}
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("LRCLIB","Expanded search timed out.");
+            unavailable.Add("LRCLIB（搜索超时）");
+        }
         catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or JsonException or InvalidOperationException)
         {unavailable.Add(ManualLyricsSearch.Unavailable("LRCLIB",ex));}
         token.ThrowIfCancellationRequested();

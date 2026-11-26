@@ -51,7 +51,7 @@ public partial class MainWindow
                 vm.Status=result.Confirmed?UiText.T("已跳转至 ")+TimeSpan.FromMilliseconds(seekTarget).ToString(@"mm\:ss"):UiText.Status(result.Message);
         }
         catch(OperationCanceledException){}
-        catch(Exception ex){store.Log("Seek: "+ex.GetType().Name);if(ReferenceEquals(seekCancellation,current))vm.Status=UiText.T("进度跳转暂不可用，请重试。");}
+        catch(Exception ex){store.Logger.Warn("Playback","Could not complete the seek request",ex);if(ReferenceEquals(seekCancellation,current))vm.Status=UiText.T("进度跳转暂不可用，请重试。");}
         finally
         {
             if(ReferenceEquals(seekCancellation,current)){seekCancellation=null;seekRecording=null;seekPending=false;Tick();}

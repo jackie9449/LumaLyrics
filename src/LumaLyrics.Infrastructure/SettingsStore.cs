@@ -64,8 +64,17 @@ public sealed class AppSettings
 public sealed class SettingsStore
 {
     public string Root { get; }
+    public AppLog Logger { get; }
     readonly string path;
-    public SettingsStore(string? root = null) { Root = DataDirectoryConfiguration.Resolve(root); PersonalLibraryArchive.EnsureOutsideSoftware(Root); Directory.CreateDirectory(Root); DataDirectoryConfiguration.ProtectFromGit(Root); path = Path.Combine(Root, "settings.json"); }
+    public SettingsStore(string? root = null)
+    {
+        Root = DataDirectoryConfiguration.Resolve(root);
+        PersonalLibraryArchive.EnsureOutsideSoftware(Root);
+        Directory.CreateDirectory(Root);
+        DataDirectoryConfiguration.ProtectFromGit(Root);
+        path = Path.Combine(Root, "settings.json");
+        Logger = new AppLog(Root);
+    }
     public AppSettings Load()
     {
         try
@@ -86,8 +95,5 @@ public sealed class SettingsStore
         File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
         File.Move(temp, path, true);
     }
-    public void Log(string message)
-    {
-        try { var dir = Path.Combine(Root, "logs"); Directory.CreateDirectory(dir); var file = Path.Combine(dir, $"app-{DateTime.UtcNow:yyyyMMdd}.log"); File.AppendAllText(file, $"{DateTimeOffset.UtcNow:O} {message}{Environment.NewLine}"); foreach (var old in Directory.GetFiles(dir).OrderDescending().Skip(7)) File.Delete(old); } catch (IOException) { }
-    }
+    public void Log(string message) => Logger.Info("App", message);
 }

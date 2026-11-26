@@ -30,7 +30,7 @@ public partial class LyricTimingWindow : Window
         this.coordinator=coordinator;
         this.target=target;
         timingBackends=backends??Enum.GetValues<LyricTimingEngine>().ToDictionary(engine=>engine,
-            engine=>(IOfflineLyricTiming)new OfflineLyricTiming(engine:engine));
+            engine=>(IOfflineLyricTiming)new OfflineLyricTiming(engine:engine,log:coordinator.Logger));
         captureOverride=capture;
         InitializeComponent();
         Content=null;

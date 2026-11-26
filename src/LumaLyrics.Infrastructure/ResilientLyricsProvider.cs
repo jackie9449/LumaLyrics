@@ -26,8 +26,11 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
     readonly ITranslationProvider secondary;
     internal bool IsPrimaryRateLimited => primary is LrclibProvider lrclib && lrclib.IsRateLimited;
     internal bool IsSecondaryRateLimited => secondary is NetEaseTranslationProvider netease && netease.IsRateLimited;
-    public ResilientLyricsProvider(ILyricsProvider? primary=null,ITranslationProvider? secondary=null)
-    {this.primary=primary??new LrclibProvider();this.secondary=secondary??new NetEaseTranslationProvider();}
+    public ResilientLyricsProvider(ILyricsProvider? primary=null,ITranslationProvider? secondary=null,AppLog? log=null)
+    {
+        this.primary=primary??new LrclibProvider(log:log);
+        this.secondary=secondary??new NetEaseTranslationProvider(log:log);
+    }
     public Task<LyricsLookupResult?> LookupExactAsync(Track track,CancellationToken token)=>primary is LrclibProvider lrclib?Probe(lrclib,track,token):Task.FromResult<LyricsLookupResult?>(null);
     static async Task<LyricsLookupResult?> Probe(LrclibProvider source,Track track,CancellationToken token)
     {

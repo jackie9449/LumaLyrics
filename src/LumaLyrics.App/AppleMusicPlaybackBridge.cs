@@ -1,10 +1,11 @@
+using System.Runtime.CompilerServices;
 using LumaLyrics.Infrastructure;
 using LumaLyrics.Core;
 namespace LumaLyrics.App;
 
 internal sealed record LibraryPlayResult(bool Confirmed,string Message,bool ActivateWindow=true);
 
-internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,Action<string,object?>? trace=null,TimeSpan? confirmationDelay=null)
+internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,Action<string,object?>? trace=null,TimeSpan? confirmationDelay=null,AppLog? log=null)
 {
     int pending;
     readonly object selectionGate=new();
@@ -27,9 +28,28 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
             if(recognized.Lines.Count==0)throw new InvalidOperationException(UiText.T("没有识别出可比较的文字，未保存空白记录。"));
             return (new(track,TranslationAlignment.Hash(original.Raw),capture.CapturedUtc,before.PositionMs,recognized.Language,capture.Bounds,recognized.Lines),capture);
         }
+        catch(Exception ex) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("AppleMusic",$"{nameof(CaptureLyricsReviewAsync)} failed ({ex.GetType().Name}).");
+            throw;
+        }
         finally{Interlocked.Decrement(ref pending);HandoffCompleted?.Invoke();}
     }
-    internal Task<MusicQueueSnapshot> ReadQueueAsync(CancellationToken token)=>AppleMusicLibraryHandoff.ReadQueueAsync(token,trace);
+    internal async Task<MusicQueueSnapshot> ReadQueueAsync(CancellationToken token)
+    {
+        try
+        {
+            var queue=await AppleMusicLibraryHandoff.ReadQueueAsync(token,trace);
+            if(!token.IsCancellationRequested && (!queue.Available || !queue.IsComplete))
+                log?.Warn("AppleMusic",queue.Available?"ReadQueueAsync returned a partial queue.":"ReadQueueAsync could not read the queue.");
+            return queue;
+        }
+        catch(Exception ex) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("AppleMusic",$"{nameof(ReadQueueAsync)} failed ({ex.GetType().Name}).");
+            throw;
+        }
+    }
     internal Task<LibraryPlayResult> SeekAsync(PlaybackSnapshot expected,double target,bool nativeSeek,CancellationToken token)=>RunSelectionAsync(async (_,requestToken)=>
     {
         var result=await PlaybackSeeking.ExecuteAsync(expected,target,async readToken=>
@@ -56,23 +76,33 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
         catch(OperationCanceledException) when(!requestToken.IsCancellationRequested){}
         return new(false,UiText.T("已发送排序操作，尚未确认新顺序，请刷新播放列表查看。"));
     },token);
-    async Task<LibraryPlayResult> RunSelectionAsync(Func<AppleMusicLibraryHandoff.HandoffContext,CancellationToken,Task<LibraryPlayResult>> action,CancellationToken token)
+    async Task<LibraryPlayResult> RunSelectionAsync(Func<AppleMusicLibraryHandoff.HandoffContext,CancellationToken,Task<LibraryPlayResult>> action,CancellationToken token,[CallerMemberName] string operation="")
     {
         using var current=CancellationTokenSource.CreateLinkedTokenSource(token);
         lock(selectionGate){selecting?.Cancel();selecting=current;}
-        try{return await RunCommandAsync(context=>action(context,current.Token),current.Token);}
+        try{return await RunCommandAsync(context=>action(context,current.Token),current.Token,operation);}
         finally{lock(selectionGate){if(ReferenceEquals(selecting,current))selecting=null;}}
     }
-    async Task<LibraryPlayResult> RunCommandAsync(Func<AppleMusicLibraryHandoff.HandoffContext,Task<LibraryPlayResult>> action,CancellationToken token)
+    async Task<LibraryPlayResult> RunCommandAsync(Func<AppleMusicLibraryHandoff.HandoffContext,Task<LibraryPlayResult>> action,CancellationToken token,[CallerMemberName] string operation="")
     {
         Interlocked.Increment(ref pending);var context=new AppleMusicLibraryHandoff.HandoffContext();LibraryPlayResult? result=null;bool minimized=false;
-        try{result=await action(context);}
-        finally
+        try
         {
-            try{minimized=await AppleMusicLibraryHandoff.CompleteHandoffWindowAsync(context,result?.Confirmed==true && !token.IsCancellationRequested,trace);}
-            finally{Interlocked.Decrement(ref pending);HandoffCompleted?.Invoke();}
+            try{result=await action(context);}
+            finally
+            {
+                try{minimized=await AppleMusicLibraryHandoff.CompleteHandoffWindowAsync(context,result?.Confirmed==true && !token.IsCancellationRequested,trace);}
+                finally{Interlocked.Decrement(ref pending);HandoffCompleted?.Invoke();}
+            }
+            token.ThrowIfCancellationRequested();
+            if(!result.Confirmed)log?.Warn("AppleMusic",$"{operation} was not confirmed.");
+            return result with{ActivateWindow=result.Confirmed && minimized};
         }
-        token.ThrowIfCancellationRequested();return result with{ActivateWindow=result.Confirmed && minimized};
+        catch(Exception ex) when(!token.IsCancellationRequested)
+        {
+            log?.Warn("AppleMusic",$"{operation} failed ({ex.GetType().Name}).");
+            throw;
+        }
     }
     internal Task<LibraryPlayResult> InsertNextAsync(MusicLibrarySong song,CancellationToken token)=>RunCommandAsync(async context=>
     {

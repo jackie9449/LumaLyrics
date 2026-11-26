@@ -13,12 +13,16 @@ public partial class MainWindow
     }
     void RegisterHotkeys()
     {
-        RefreshShortcutStatus(Shortcuts.Apply(ShortcutSettings.Read(settings),keepAvailableOnFailure:true));
+        var registrations=Shortcuts.Apply(ShortcutSettings.Read(settings),keepAvailableOnFailure:true);
+        RefreshShortcutStatus(registrations);
         if(!string.IsNullOrEmpty(hotkeyError))
         {
+            var failures=registrations.Where(r=>r.Issue is not (ShortcutIssue.None or ShortcutIssue.Disabled));
+            store.Logger.Warn("Hotkeys","Shortcut registration incomplete: "+string.Join(", ",failures.Select(r=>$"{r.Action}={r.Issue}")));
             vm.Status=UiText.T("部分快捷键不可用，请在设置 → 快捷键中解决冲突。");
             tray?.ShowBalloonTip(6000,UiText.T("快捷键提示"),vm.Status,System.Windows.Forms.ToolTipIcon.Info);
         }
+        else store.Logger.Info("Hotkeys",$"Registered {Shortcuts.Active.Count} global shortcuts");
     }
     async void HandleGlobalShortcut(ShortcutAction action)
     {
@@ -43,7 +47,7 @@ public partial class MainWindow
             string command=action switch{ShortcutAction.PlayPause=>current.Status==PlayState.Playing?"pause":"play",ShortcutAction.Previous=>"previous",ShortcutAction.Next=>"next",_=>""};
             if(command.Length>0 && !await coordinator.Source.ControlAsync(command))vm.Status=UiText.T("播放器未接受此操作。");
         }
-        catch(Exception ex){store.Log("Shortcut: "+ex.GetType().Name);vm.Status=UiText.T("播放器未接受此操作。");}
+        catch(Exception ex){store.Logger.Warn("Hotkeys","Could not perform playback shortcut",ex);vm.Status=UiText.T("播放器未接受此操作。");}
         finally{shortcutPlaybackPending=false;}
     }
 }
