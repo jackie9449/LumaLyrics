@@ -12,6 +12,7 @@ public sealed class LyricsPolicyTests:IDisposable
     [Theory]
     [InlineData(0)]
     [InlineData(7)]
+    [InlineData(9)]
     public void UpgradeInvalidatesOldFailuresOnceAndPreservesManualData(int previousPolicy)
     {
         Seed();

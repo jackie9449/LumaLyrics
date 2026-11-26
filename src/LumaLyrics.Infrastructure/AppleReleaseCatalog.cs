@@ -8,11 +8,14 @@ namespace LumaLyrics.Infrastructure;
 
 internal sealed record AppleCatalogSong(long Id,long AlbumId,int Disc,int Number,Track Track);
 internal sealed record AppleCatalogAlbum(long Id,long ArtistId,string Name,string Artist,int Count,DateOnly? Released,IReadOnlyList<AppleCatalogSong> Songs);
-internal sealed record AppleLocalizedRelease(AppleCatalogAlbum Published,AppleCatalogAlbum Japanese);
+internal sealed record AppleLocalizedRelease(AppleCatalogAlbum Published,AppleCatalogAlbum Localized);
 
 // Uses the public iTunes Search API. Only metadata is read, including when checking an album.
 internal sealed partial class AppleReleaseCatalog : IDisposable
 {
+    const string Us = "country=us", Japan = "country=jp&lang=ja_jp", Taiwan = "country=tw&lang=zh_tw", HongKong = "country=hk&lang=zh_hk";
+    static readonly string[] JapaneseStorefronts = [Japan];
+    static readonly string[] ChineseStorefronts = [Taiwan, HongKong, Japan];
     const int SearchLimit=24;
     const int MaximumTracks=200;
     const int ReleaseCacheCapacity=64;
@@ -27,7 +30,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
     sealed class Cache
     {
         public readonly Dictionary<(string Artist,string Album),(AppleLocalizedRelease Release,DateTimeOffset Expires)> Releases=new();
-        public readonly Dictionary<(string Fingerprint,double? DurationMs),DateTimeOffset> Misses=new();
+        public readonly Dictionary<(string Fingerprint,double? DurationMs,bool Chinese),DateTimeOffset> Misses=new();
     }
 
     internal AppleReleaseCatalog(HttpMessageHandler? handler,AppLog? log=null)
@@ -40,20 +43,24 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         client.MaxResponseContentBufferSize=2*1024*1024;
     }
 
-    internal async Task<AppleLocalizedRelease?> FindAsync(Track track,CancellationToken token)
+    internal async Task<AppleLocalizedRelease?> FindAsync(Track track,CancellationToken token,bool preferChinese=false)
     {
+        track=TrackMetadata.FromAppleSession(track);
+        string[] fields=[track.Title,track.Album,track.Artist];
+        bool chinese=!fields.Any(HasJapaneseKana) && !fields.Any(JapaneseKana.HasMarkedVowel)
+            && (preferChinese || IsLatinArtist(track.Artist) && fields.Any(HasHan));
         long started=Environment.TickCount64;
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(TimeSpan.FromSeconds(25));
+        budget.CancelAfter(TimeSpan.FromSeconds(chinese?45:25));
         try
         {
-            var release=await FindWithinBudgetAsync(track,budget.Token);
+            var release=await FindWithinBudgetAsync(track,chinese,budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             if (log?.VerboseEnabled == true)
             {
                 string outcome=release is null?"candidates=0 reason=no verified release chosen=(none)"
                     :$"candidates=1 reason=verified release chosen=Apple #{release.Published.Id} tracks={release.Published.Count}";
-                log.Debug("AppleCatalog",$"route=Apple US+JP elapsedMs={Environment.TickCount64-started} {outcome}");
+                log.Debug("AppleCatalog",$"route=Apple {(chinese?"US+TW/HK/JP":"US+JP")} elapsedMs={Environment.TickCount64-started} {outcome}");
             }
             return release;
         }
@@ -85,11 +92,10 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         }
     }
 
-    async Task<AppleLocalizedRelease?> FindWithinBudgetAsync(Track track,CancellationToken token)
+    async Task<AppleLocalizedRelease?> FindWithinBudgetAsync(Track track,bool chinese,CancellationToken token)
     {
-        track=TrackMetadata.FromAppleSession(track);
         var current=Volatile.Read(ref cache);
-        var songKey=(track.Fingerprint,track.DurationMs);
+        var songKey=(track.Fingerprint,track.DurationMs,chinese);
         var albumKey=AlbumKey(track.Artist,track.Album);
         await cacheGate.WaitAsync(token);
         try
@@ -100,13 +106,13 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
             current.Misses.Remove(songKey);
             if(current.Releases.TryGetValue(albumKey,out var cached) && cached.Expires>now)
             {
-                int matched=cached.Release.Published.Songs.Zip(cached.Release.Japanese.Songs)
+                int matched=cached.Release.Published.Songs.Zip(cached.Release.Localized.Songs)
                     .Where(pair=>CatalogRecordingMatch.MatchesLocal(track,pair.First.Track,pair.Second.Track)).Take(2).Count();
                 if(matched==1)return cached.Release;
                 if(matched>1)return null;
             }
 
-            var release=await SearchAsync(track,token);
+            var release=await SearchAsync(track,chinese,token);
             token.ThrowIfCancellationRequested();
             if(release is null)
             {
@@ -117,7 +123,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
             var expires=DateTimeOffset.UtcNow.AddHours(1);
             foreach(var key in new[]{albumKey,AlbumKey(release.Published.Artist,release.Published.Name),
-                AlbumKey(release.Japanese.Artist,release.Japanese.Name)}.Distinct())
+                AlbumKey(release.Localized.Artist,release.Localized.Name),AlbumKey(release.Published.Artist,release.Localized.Name)}.Distinct())
             {
                 if(current.Releases.Count>=ReleaseCacheCapacity && !current.Releases.ContainsKey(key))
                     current.Releases.Remove(current.Releases.MinBy(pair=>pair.Value.Expires).Key);
@@ -138,76 +144,138 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     internal static string AlbumSearchName(string album)=>ReleaseSuffix().Replace(album,"");
 
-    async Task<AppleLocalizedRelease?> SearchAsync(Track track,CancellationToken token)
+    sealed record AlbumAnchor(long AlbumId, AppleCatalogSong? Published=null, AppleCatalogSong? Localized=null)
     {
-        bool japanese=HasJapaneseText(track.Title) || HasJapaneseText(track.Album) || HasJapaneseText(track.Artist);
-        string storefront=japanese?"country=jp&lang=ja_jp":"country=us";
+        public AppleCatalogSong? Song => Published ?? Localized;
+    }
+
+    async Task<AppleLocalizedRelease?> SearchAsync(Track track,bool chinese,CancellationToken token)
+    {
         string songTerm=Uri.EscapeDataString(track.Title+" "+track.Artist);
-        using var searchedSongs=await ReadAsync($"search?term={songTerm}&media=music&entity=song&limit={SearchLimit}&{storefront}",token);
-        var anchors=Songs(searchedSongs).Where(s=>CatalogRecordingMatch.MatchesLocal(track,s.Track,s.Track))
-            .DistinctBy(s=>s.Id).Take(2).ToArray();
-        if(anchors.Length>1)return null;
+        var usSongs=await SearchSongsAsync(songTerm,Us,token);
+        var singles=usSongs.Where(s=>CatalogRecordingMatch.MatchesLocal(track,s.Track,s.Track)).ToArray();
+        bool hasNativeText=new[]{track.Title,track.Artist,track.Album}.Any(s=>HasHan(s) || HasJapaneseKana(s));
+        if(!chinese && !hasNativeText && singles.Length>1)return null;
 
-        long albumId;
-        if(anchors.Length==1)albumId=anchors[0].AlbumId;
-        else
+        AlbumAnchor? anchor=singles.Length==1?new(singles[0].AlbumId,singles[0]):null;
+        AppleCatalogAlbum? published=null;
+        foreach(string storefront in chinese?ChineseStorefronts:JapaneseStorefronts)
         {
-            string albumTerm=Uri.EscapeDataString(AlbumSearchName(track.Album)+" "+track.Artist);
-            using var searchedAlbums=await ReadAsync($"search?term={albumTerm}&media=music&entity=album&limit={SearchLimit}&{storefront}",token);
-            var albums=Headers(searchedAlbums).Where(a=>MatchRules.ArtistCreditsCover(track.Artist,a.Artist,0))
-                .DistinctBy(a=>a.Id).ToArray();
-            var sameName=albums.Where(a=>MatchRules.CatalogAlbumMatches(track.Album,a.Name)).ToArray();
-            var choices=sameName.Length>0?sameName:albums;
-            if(choices.Length!=1)return null;
-            albumId=choices[0].Id;
-        }
-
-        var published=await GetAlbumAsync(albumId,"country=us",token);
-        if(published is null)return null;
-        if(!japanese && anchors.Length==1 && !MatchRules.CatalogAlbumMatches(anchors[0].Track.Album,published.Name))
-        {
-            var anchor=anchors[0];
-            var display=published.Songs.FirstOrDefault(song=>song.Id==anchor.Id);
-            if(anchor.AlbumId!=published.Id || display is null || display.Disc!=anchor.Disc || display.Number!=anchor.Number
-                || !CatalogRecordingMatch.PlausibleDuration(display.Track.DurationMs,anchor.Track.DurationMs))return null;
-
-            published=published with
+            AppleCatalogSong? displayName=null;
+            if(anchor is null)
             {
-                Name=anchor.Track.Album,
-                Songs=published.Songs.Select(song=>song with
-                {
-                    Track=song.Track with
-                    {
-                        Album=anchor.Track.Album,
-                        Title=song.Id==anchor.Id && !CatalogRecordingMatch.SameName(anchor.Track.Title,song.Track.Title)
-                            ?anchor.Track.Title:song.Track.Title
-                    }
-                }).ToArray()
-            };
-        }
-        var localized=await GetAlbumAsync(albumId,"country=jp&lang=ja_jp",token);
-        if(localized is null || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)
-            return null;
+                string? nativeSearch=chinese || hasNativeText?storefront:null;
+                var choices=await DiscoverAlbumAsync(track,songTerm,usSongs,nativeSearch,token);
+                if(choices.Length>1)return null;
+                anchor=choices.SingleOrDefault();
+                if(anchor is null)continue;
+                displayName=anchor.Localized;
+            }
+            if(published is null)
+            {
+                var lookup=await GetAlbumAsync(anchor.AlbumId,Us,token);
+                published=WithSearchNames(lookup,anchor.Published);
+                if(published is null)return null;
+            }
 
+            var native=await GetAlbumAsync(anchor.AlbumId,storefront,token);
+            if(VerifyRelease(track,published,WithSearchNames(native,displayName),anchor.Song) is {} release)return release;
+
+            // A fallback storefront can also have a different name in search and lookup.
+            if(native is not null && displayName is null && (chinese || hasNativeText) && anchor.Song is {} song
+                && published.Songs.SingleOrDefault(s=>s.Id==song.Id) is {} row)
+            {
+                var songs=await SearchSongsAsync(songTerm,storefront,token);
+                var hits=songs.Where(s=>SamePosition(row,s) && CatalogRecordingMatch.MatchesLocal(track,row.Track,s.Track)).ToArray();
+                if(hits.Length==1 && VerifyRelease(track,published,WithSearchNames(native,hits[0]),song) is {} named)
+                    return named;
+            }
+        }
+        return null;
+    }
+
+    async Task<AlbumAnchor[]> DiscoverAlbumAsync(Track track,string songTerm,AppleCatalogSong[] us,string? storefront,CancellationToken token)
+    {
+        bool chinese=storefront is Taiwan or HongKong;
+        if(storefront is not null)
+        {
+            var native=await SearchSongsAsync(songTerm,storefront,token);
+            var paired=(from a in us join b in native on (a.Id,a.AlbumId) equals (b.Id,b.AlbumId)
+                        where CatalogRecordingMatch.MatchesLocal(track,a.Track,b.Track)
+                        select new AlbumAnchor(a.AlbumId,a,b)).ToArray();
+            if(paired.Length>0)return paired;
+            var singles=native.Where(s=>CatalogRecordingMatch.MatchesLocal(track,s.Track,s.Track)).ToArray();
+            var hits=(singles.Length>0?singles:native.Where(s=>chinese
+                && CatalogRecordingMatch.SameName(track.Title,s.Track.Title)
+                && MatchRules.CatalogAlbumMatches(track.Album,s.Track.Album)
+                && CatalogRecordingMatch.PlausibleDuration(track.DurationMs,s.Track.DurationMs)))
+                .Select(s=>new AlbumAnchor(s.AlbumId,Localized:s)).ToArray();
+            if(hits.Length>0)return hits;
+        }
+
+        string term=Uri.EscapeDataString(AlbumSearchName(track.Album)+" "+track.Artist);
+        var albums=new List<AppleCatalogAlbum>();
+        if(storefront is null or Taiwan)albums.AddRange(await SearchAlbumsAsync(term,Us,token));
+        if(storefront is not null)albums.AddRange(await SearchAlbumsAsync(term,storefront,token));
+        var credited=albums.Where(a=>MatchRules.ArtistCreditsCover(track.Artist,a.Artist,0)).ToArray();
+        IEnumerable<AppleCatalogAlbum> choices=chinese?albums:credited;
+        var exact=choices.Where(a=>MatchRules.CatalogAlbumMatches(track.Album,a.Name)).ToArray();
+        if(exact.Length>0)choices=exact;
+        else if(credited.Length>0)choices=credited;
+        return choices.Select(a=>new AlbumAnchor(a.Id)).Distinct().Take(2).ToArray();
+    }
+
+    async Task<AppleCatalogSong[]> SearchSongsAsync(string term,string storefront,CancellationToken token)
+    {
+        using var document=await ReadAsync($"search?term={term}&media=music&entity=song&limit={SearchLimit}&{storefront}",token);
+        return Songs(document).Distinct().ToArray();
+    }
+
+    async Task<AppleCatalogAlbum[]> SearchAlbumsAsync(string term,string storefront,CancellationToken token)
+    {
+        using var document=await ReadAsync($"search?term={term}&media=music&entity=album&limit={SearchLimit}&{storefront}",token);
+        return Headers(document).ToArray();
+    }
+
+    static AppleCatalogAlbum? WithSearchNames(AppleCatalogAlbum? album,AppleCatalogSong? anchor)
+    {
+        if(album is null || anchor is null)return album;
+        var row=album.Songs.SingleOrDefault(s=>s.Id==anchor.Id);
+        if(row is null || !SamePosition(row,anchor) || !MatchRules.SameRecordingVersion(row.Track,anchor.Track))return null;
+        if(album.Name==anchor.Track.Album && row.Track.Title==anchor.Track.Title)return album;
+        var songs=album.Songs.Select(s=>s with { Track=s.Track with
+            { Album=anchor.Track.Album, Title=s.Id==anchor.Id?anchor.Track.Title:s.Track.Title } }).ToArray();
+        return album.Songs.Zip(songs).All(p=>MatchRules.SameRecordingVersion(p.First.Track,p.Second.Track))
+            ?album with { Name=anchor.Track.Album,Songs=songs }:null;
+    }
+
+    static bool SamePosition(AppleCatalogSong a,AppleCatalogSong b)
+        =>a.Id==b.Id && a.AlbumId==b.AlbumId && a.Disc==b.Disc && a.Number==b.Number
+            && CatalogRecordingMatch.PlausibleDuration(a.Track.DurationMs,b.Track.DurationMs);
+
+    static AppleLocalizedRelease? VerifyRelease(Track track,AppleCatalogAlbum published,AppleCatalogAlbum? localized,AppleCatalogSong? anchor)
+    {
+        if(localized is null || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)return null;
         int matched=0;
         for(int i=0;i<published.Count;i++)
         {
             var display=published.Songs[i];
             var actual=localized.Songs[i];
-            if(display.Id!=actual.Id || display.Disc!=actual.Disc || display.Number!=actual.Number
-                || !CatalogRecordingMatch.PlausibleDuration(display.Track.DurationMs,actual.Track.DurationMs)
-                || !MatchRules.SameRecordingVersion(display.Track,actual.Track))return null;
+            if(!SamePosition(display,actual) || !MatchRules.SameRecordingVersion(display.Track,actual.Track))return null;
             if(CatalogRecordingMatch.MatchesLocal(track,display.Track,actual.Track))
             {
-                if(anchors.Length==1 && display.Id!=anchors[0].Id)return null;
+                if(anchor is not null && !SamePosition(display,anchor))return null;
                 matched++;
             }
         }
         return matched==1?new(published,localized):null;
     }
 
-    internal static bool HasJapaneseText(string text)
-        =>JapaneseKana.HasKana(text) || text.Any(c=>c is >= '\u3400' and <= '\u9fff');
+    internal static bool HasHan(string text)
+        =>text.Any(c=>c is >= '\u3400' and <= '\u9fff' or >= '\uf900' and <= '\ufaff');
+    internal static bool HasJapaneseKana(string text)=>JapaneseKana.HasKana(text);
+    internal static bool IsLatinArtist(string artist)
+        =>artist.Any(MatchRules.IsLatinLetter) && !HasHan(artist) && !HasJapaneseKana(artist);
 
     async Task<AppleCatalogAlbum?> GetAlbumAsync(long id,string storefront,CancellationToken token)
     {
