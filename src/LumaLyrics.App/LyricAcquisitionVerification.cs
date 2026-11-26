@@ -94,8 +94,8 @@ public partial class MainWindow
             coordinator.WorkspaceOriginalProvider=new WorkspaceOriginalFixture((track,_)=>Task.FromResult<IReadOnlyList<LyricsCandidate>>([good with{Id=991002,Track=track,RawJson=retryJson}]));
             panel.SongList.SelectedItems.Clear();panel.SongList.SelectedItems.Add(panel.SongList.Items.Cast<LibraryManagedSong>().Single(r=>r.Track==tracks[1]));
             Descendants<Button>(panel).Single(b=>b.Content?.ToString()==UiText.T("准备所选原词与译文")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            until=DateTime.UtcNow.AddSeconds(15);while(coordinator.WorkspaceBusy&&DateTime.UtcNow<until)await Task.Delay(40);await panel.Reload(true);await Task.Delay(100);
-            checks["acquisition.successClearsVisibleReason"]=panel.SongList.Items.Cast<LibraryManagedSong>().Single(r=>r.Track==tracks[1]).Status.Reason is null;
+            checks["acquisition.successClearsVisibleReason"]=await WaitForPreparedRowsAsync(()=>panel.SongList.Items.Cast<LibraryManagedSong>()
+                .Any(row=>row.Track==tracks[1] && row.Status is { Original:LibraryOriginalState.Ready, Reason:null }));
             var filters=Descendants<ComboBox>(panel).Single();
             panel.SelectKeys([]);
             filters.SelectedItem=UiText.T("仅有静态歌词");
@@ -107,9 +107,8 @@ public partial class MainWindow
             coordinator.WorkspaceOriginalProvider=new WorkspaceOriginalFixture((track,_)=>Task.FromResult<IReadOnlyList<LyricsCandidate>>(
                 [good with{Id=991004,Track=track,RawJson=JsonSerializer.Serialize(new{id=991004,trackName=track.Title,artistName=track.Artist,albumName=track.Album,duration=479,syncedLyrics=raw,plainLyrics=plain,instrumental=false})}]));
             Descendants<Button>(panel).Single(b=>b.Content?.ToString()==UiText.T("准备所选原词与译文")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            until=DateTime.UtcNow.AddSeconds(15);while(coordinator.WorkspaceBusy&&DateTime.UtcNow<until)await Task.Delay(40);
-            await panel.Reload(true);
-            checks["acquisition.staticUpgradeLeavesOnlyManualStaticInFilter"]=panel.SongList.Items.Cast<LibraryManagedSong>().SingleOrDefault()?.Track==tracks[5];
+            checks["acquisition.staticUpgradeLeavesOnlyManualStaticInFilter"]=await WaitForPreparedRowsAsync(()=>panel.SongList.Items.Count==1
+                && panel.SongList.Items[0] is LibraryManagedSong row && row.Track==tracks[5]);
             filters.SelectedIndex=0;
             checks["acquisition.upgradedStaticIsTimed"]=panel.SongList.Items.Cast<LibraryManagedSong>().Single(r=>r.Track==tracks[4]).Status.Original==LibraryOriginalState.Ready;
             // The candidate dialog must distinguish metadata score from the automatic quality gate.
@@ -170,5 +169,13 @@ public partial class MainWindow
             dialog.ShowDialog();await finished.Task;
         }
         finally{preferences?.Close();settings.LibraryPath=oldSource;settings.OnlineLookup=online;coordinator.WorkspaceOriginalProvider=null;coordinator.WorkspaceChineseProvider=null;SelectUiTheme(theme,false);}
+
+        async Task<bool> WaitForPreparedRowsAsync(Func<bool> ready)
+        {
+            // The preparation task can finish before the list applies its refreshed snapshot.
+            var deadline=DateTime.UtcNow.AddSeconds(15);
+            while(DateTime.UtcNow<deadline && (coordinator.WorkspaceBusy || !ready()))await Task.Delay(40);
+            return !coordinator.WorkspaceBusy && ready();
+        }
     }
 }

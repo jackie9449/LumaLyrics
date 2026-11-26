@@ -14,13 +14,17 @@ public static partial class MatchRules
     const string FeatureMarker = @"(?:feat(?:uring)?|ft)(?:\.\s*|\s+)";
     const string BracketedFeatureMarker = @"(?:" + FeatureMarker + @"|(?:feat|ft)(?=[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}]))";
     const string OutsideCreditNote = @"(?![^()\[\]]*[)\]])";
-    const string AdditionalRecordingLabel = @"off[\s-]+vocal|radio[\s-]+edit|extended|demo|unplugged";
+    internal const string BackingTrackLabel = @"off[\s-]*vocal|karaoke";
+    const string AdditionalRecordingLabel = BackingTrackLabel + @"|radio[\s-]+edit|extended|demo|unplugged";
+    const string BracketedLiveLabel = @"live(?:\s+at\s+[^()\[\]]+)?|ライヴ|ライブ";
+    const string BenignVersionLabel = @"(?:album|film|single|soundtrack|original|studio|cast)\s+version";
+    const string BenignEditionLabel = BenignVersionLabel + @"|main\s+title";
 
     [GeneratedRegex(@"[\p{P}\p{Z}\s]+")]
     private static partial Regex Punctuation();
     [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)]
     private static partial Regex Version();
-    [GeneratedRegex(@"(?:[(\[【]|\s+[-–—]\s+)\s*(?:[0-9]{4}\s+)?(" + AdditionalRecordingLabel + @")\b", LabelOptions)]
+    [GeneratedRegex(@"(?:[(\[【]|\s+[-–—])\s*(?:[0-9]{4}\s+)?(" + AdditionalRecordingLabel + @")\b", LabelOptions)]
     private static partial Regex RecordingAnnotation();
     [GeneratedRegex(@"(?:\b" + FeatureMarker + @"|\s*[,&;/、×✕]\s*)" + OutsideCreditNote, LabelOptions)]
     public static partial Regex ArtistSeparator();
@@ -34,6 +38,10 @@ public static partial class MatchRules
     private static partial Regex AlbumEditionSuffix();
     [GeneratedRegex(@"(?:\(\s*" + TitleRemasterLabel + @"\s*\)|\[\s*" + TitleRemasterLabel + @"\s*\]|\s+[-–—]\s*" + TitleRemasterLabel + @")\s*\z", LabelOptions)]
     private static partial Regex TitleRemasterSuffix();
+    [GeneratedRegex(@"(?:\(\s*(?:" + BracketedLiveLabel + @")\s*\)|\[\s*(?:" + BracketedLiveLabel + @")\s*\]|\s+[-–—]\s*live)\s*\z", LabelOptions)]
+    private static partial Regex LiveTitleSuffix();
+    [GeneratedRegex(@"(?:\(\s*(?:" + BenignEditionLabel + @")\s*\)|\[\s*(?:" + BenignEditionLabel + @")\s*\]|\s+[-–—]\s*" + BenignVersionLabel + @")\s*\z", LabelOptions)]
+    private static partial Regex BenignEditionTitleSuffix();
     [GeneratedRegex(@"^(?<title>.+?)\s*\(\s*(?:extrait\s+de|from)\s+(?<album>(?:[^()]|\([^()]*\))+)\)\s*\z", LabelOptions)]
     private static partial Regex AlbumExtractTitle();
     [GeneratedRegex(@"\A(?<left>[^()\[\]]+)\((?<right>[^()\[\]]+)\)\z")]
@@ -42,7 +50,7 @@ public static partial class MatchRules
     private static partial Regex BilingualSeparator();
     [GeneratedRegex(@"\s+")]
     private static partial Regex TitleWhitespace();
-    [GeneratedRegex(@"\b(?:live|remix|acoustic|instrumental|" + AdditionalRecordingLabel + @"|version|remaster(?:ed)?|edition)\b|\bver\.", LabelOptions)]
+    [GeneratedRegex(@"\b(?:live|remix|acoustic|instrumental|" + AdditionalRecordingLabel + @"|version|remaster(?:ed)?|edition|main\s+title)\b|\bver\.", LabelOptions)]
     private static partial Regex BilingualVersionLabel();
     [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\b", LabelOptions)]
     private static partial Regex ArtistCreditMarker();
@@ -117,6 +125,13 @@ public static partial class MatchRules
         => CatalogRecordingMatch.SameName(left, right) ? NameMatch.Exact
             : JapaneseKana.SameReading(left, right) ? NameMatch.JapaneseReading : NameMatch.None;
 
+    static NameMatch CompareTitlesWithoutSuffix(string left, string right, Regex suffix)
+    {
+        string leftBase = suffix.Replace(left, "");
+        string rightBase = suffix.Replace(right, "");
+        return leftBase != left || rightBase != right ? CompareNames(leftBase, rightBase) : NameMatch.None;
+    }
+
     static NameMatch CompareAlbums(string left, string right, bool allowReading = true)
     {
         if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
@@ -159,8 +174,10 @@ public static partial class MatchRules
             ? titleMatch : NameMatch.None;
     }
 
-    public static bool SameRecordingVersion(Track left,Track right)
-        =>Versions(left.Title+" "+left.Album)==Versions(right.Title+" "+right.Album);
+    static string RecordingVersions(Track track) => Versions(track.Title + " " + track.Album);
+
+    public static bool SameRecordingVersion(Track left, Track right)
+        => RecordingVersions(left) == RecordingVersions(right);
 
     public static (string Native, string Latin)? SplitBilingualTitle(string title, bool allowWhitespace = false)
     {
@@ -289,12 +306,7 @@ public static partial class MatchRules
             }
         }
         if (titleMatch == NameMatch.None)
-        {
-            string titleBase = TitleRemasterSuffix().Replace(track.Title, "");
-            string sourceBase = TitleRemasterSuffix().Replace(source.Title, "");
-            if (titleBase != track.Title || sourceBase != source.Title)
-                titleMatch = CompareNames(titleBase, sourceBase);
-        }
+            titleMatch = CompareTitlesWithoutSuffix(track.Title, source.Title, TitleRemasterSuffix());
         if (titleMatch == NameMatch.None)
         {
             bool sameAlbumAndCloseDuration = albumMatch != NameMatch.None && delta <= 2000;
@@ -303,13 +315,19 @@ public static partial class MatchRules
                 titleMatch = CompareAlbumExtractTitle(source, track, sameAlbumAndCloseDuration);
         }
 
-        bool differentVersion = !SameRecordingVersion(track, source);
+        string trackVersions = RecordingVersions(track);
+        bool differentVersion = trackVersions != RecordingVersions(source);
         bool sameCatalogAlbum = albumMatch == NameMatch.Exact;
         bool closeDuration = track.DurationMs is > 0 && source.DurationMs is > 0 && delta <= 2000;
         bool artistExact = !string.IsNullOrWhiteSpace(track.Artist) && (Normalize(track.Artist) == Normalize(source.Artist)
             || CreditKeys(SplitArtistCredits(track.Artist)).SetEquals(CreditKeys(SplitArtistCredits(source.Artist))));
         artistExact = artistExact || sameCatalogAlbum && closeDuration && !differentVersion && ReversedArtistMatches(track.Artist, source.Artist);
         bool artistReading = !artistExact && ArtistReadingMatches(track.Artist, source.Artist);
+        if (titleMatch == NameMatch.None && !differentVersion && closeDuration && albumMatch != NameMatch.None
+            && trackVersions.Split('|').Contains("live"))
+            titleMatch = CompareTitlesWithoutSuffix(track.Title, source.Title, LiveTitleSuffix());
+        if (titleMatch == NameMatch.None && !differentVersion && closeDuration && (albumMatch != NameMatch.None || artistExact || artistReading))
+            titleMatch = CompareTitlesWithoutSuffix(track.Title, source.Title, BenignEditionTitleSuffix());
         if (titleMatch == NameMatch.None && !differentVersion && closeDuration && (sameCatalogAlbum || artistExact || artistReading))
         {
             titleMatch = CompareBilingualTitle(track.Title, source.Title);

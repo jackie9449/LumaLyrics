@@ -19,13 +19,14 @@ public static partial class ManualLyricsSearch
 {
     [GeneratedRegex(@"\((?!\s*CV\s*:)[^)]*\)|\[(?!\s*CV\s*:)[^\]]*\]|【[^】]*】",RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]private static partial Regex Brackets();
     [GeneratedRegex(@"\s+(?:feat(?:uring)?|ft)(?:\.\s*|\s+)[^()\[\]]+\z",RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]private static partial Regex Featured();
+    [GeneratedRegex(@"\s+[-–—]\s*live\s*\z",RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]private static partial Regex DashLiveSuffix();
     [GeneratedRegex(@"\s*(?:原声|原聲|原唱|官方音源)\s*$")]private static partial Regex ArtistLabel();
     [GeneratedRegex(@"\s+")]private static partial Regex Spaces();
     static string Text(string value)=>Spaces().Replace(value.Normalize(NormalizationForm.FormKC)," ").Trim();
     public static string CleanTitle(string title)
     {
         var original=Text(title);
-        var cleaned=Text(Featured().Replace(Brackets().Replace(original," "),""));
+        var cleaned=Text(DashLiveSuffix().Replace(Featured().Replace(Brackets().Replace(original," "),""),""));
         return cleaned.Length>0?cleaned:original;
     }
     public static string CleanArtist(string artist)

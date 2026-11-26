@@ -23,10 +23,10 @@ public sealed record AutomaticLyricsDecision(bool Accepted,double MatchScore,Lyr
 
 public static partial class AutomaticLyricsMatcher
 {
-    public const int PolicyVersion = 12;
+    public const int PolicyVersion = 13;
     [GeneratedRegex(@"(?im)^\s*\[(?:verse|chorus|bridge|intro|outro|instrumental|refrain)[^\]]*\]\s*$")]private static partial Regex Sections();
     [GeneratedRegex(@"(?i)<html|<!doctype|暂无歌词|暫無歌詞|仅供试听|僅供試聽|lyrics not available|lyrics unavailable|sample lyrics|preview only")]private static partial Regex Placeholder();
-    [GeneratedRegex(@"(?i)\binstrumental\b|伴奏")]private static partial Regex InstrumentalTitle();
+    [GeneratedRegex(@"\b(?:instrumental|" + MatchRules.BackingTrackLabel + @")\b|伴奏",RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]private static partial Regex InstrumentalTitle();
     [GeneratedRegex(@"(?i)^\s*(?:instrumental(?: only)?|no lyrics|纯音乐(?:[，,]\s*请欣赏)?|純音樂(?:[，,]\s*請欣賞)?|无歌词|無歌詞)[。.!！]?\s*$")]private static partial Regex StaticNotice();
     static string Canonical(string value)=>MatchRules.Normalize(Sections().Replace(value,""));
     public static LyricsAssessment Assess(LyricsCandidate candidate)
@@ -69,7 +69,8 @@ public static partial class AutomaticLyricsMatcher
         return new(true,true,.8+(coverage??.5)*.2,coverage.HasValue?"时间戳范围及同步/纯文本覆盖检查通过":"时间戳范围及文本结构检查通过；来源无全文对照",coverage);
     }
     static bool HasVocalEvidence(Track track,IReadOnlyList<LyricsCandidate> candidates)
-        =>candidates.Any(c=>!c.Instrumental && !string.IsNullOrWhiteSpace(c.Content) && !Placeholder().IsMatch(c.Content)
+        =>!InstrumentalTitle().IsMatch(track.Title) && candidates.Any(c=>!c.Instrumental && !InstrumentalTitle().IsMatch(c.Track.Title)
+            && !string.IsNullOrWhiteSpace(c.Content) && !Placeholder().IsMatch(c.Content)
             && MatchRules.Score(track,c).Eligible && (Canonical(c.Content).Length>10 || StaticText(c) is not null));
     public static AutomaticLyricsDecision Decide(Track input,LyricsCandidate candidate,IReadOnlyList<LyricsCandidate>? context=null)
     {
@@ -86,6 +87,7 @@ public static partial class AutomaticLyricsMatcher
     {
         if(!score.Eligible)return score.Reason;
         if(score.Score+1e-9<.80)return "歌曲信息匹配度不足，需手动确认";
+        if(!score.Candidate.Instrumental && InstrumentalTitle().IsMatch(track.Title))return "伴奏录音标记与人声原词矛盾，需确认";
         var candidate=score.Candidate.Track;
         if(score.Candidate.CatalogMatch?.Confirms(track,score.Candidate)!=true
             && track.Album.Length>0 && candidate.Album.Length>0 && !MatchRules.AlbumMatches(track.Album,candidate.Album)

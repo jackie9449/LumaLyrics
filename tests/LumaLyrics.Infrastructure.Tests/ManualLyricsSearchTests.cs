@@ -8,6 +8,24 @@ namespace LumaLyrics.Infrastructure.Tests;
 public sealed class ManualLyricsSearchTests
 {
     [Theory]
+    [InlineData(" (Live)")]
+    [InlineData("[Live at Fixture Hall]")]
+    [InlineData(" (ライヴ)")]
+    [InlineData(" - Live")]
+    public void LiveQueriesKeepTheStructuredTitleAndAddTheUnannotatedTitle(string suffix)
+    {
+        const string title = "Fixture Lantern Sequence 307";
+        const string artist = "Fixture Performer A";
+        var track = new Track(title + suffix, artist, "Fixture Release 407 (Live)", 180000);
+        var cleaned = new ManualLyricsQuery(title, artist, Keywords: true);
+
+        var queries = ManualLyricsSearch.Queries(track, includeKana: false);
+        Assert.Equal(new ManualLyricsQuery(track.Title, artist), queries[0]);
+        Assert.Contains(cleaned, queries);
+        Assert.Contains(cleaned, AutomaticLyricsSearch.Queries(track, includeKana: false));
+    }
+
+    [Theory]
     [InlineData("架空藍色齒輪 - Fixture Indigo Gear", 4)]
     [InlineData("Fixture Indigo Gear / 架空藍色齒輪", 4)]
     [InlineData("Fixture Indigo Gear（架空藍色齒輪）", 4)]

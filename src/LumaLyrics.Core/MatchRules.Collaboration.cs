@@ -6,7 +6,8 @@ namespace LumaLyrics.Core;
 public static partial class MatchRules
 {
     enum CreditMatch { None, Partial, Equivalent }
-    const string OriginalCastLabel = @"Original\s+(?:(?<year>[0-9]{4})\s+)?(?<location>[\p{L}\p{M}.'’ -]+?)\s+Cast(?:\s+Recording)?";
+    const string OriginalCastLabel = @"(?:(?<year>[0-9]{4})\s+Original|Original(?:\s+(?<year>[0-9]{4}))?)\s+"
+        + @"(?<location>[\p{L}\p{M}.'’ -]+?)\s+Cast(?:\s+Recording)?";
 
     // Use explicit separators for partial credits and preserve names with unspaced slashes.
     [GeneratedRegex(@"(?:\b" + FeatureMarker + @"|\s+/\s+|[×✕,;&、])" + OutsideCreditNote, LabelOptions)]
@@ -17,7 +18,7 @@ public static partial class MatchRules
     private static partial Regex TrailingTitleCredit();
     [GeneratedRegex(@"\s+and\s+" + OutsideCreditNote, LabelOptions)]
     private static partial Regex CreditConjunction();
-    [GeneratedRegex(@"^(?<show>.+)\s+[\(\[]?" + OriginalCastLabel + @"[\)\]]?$",
+    [GeneratedRegex(@"^(?<show>.+?)\s+[\(\[]?" + OriginalCastLabel + @"[\)\]]?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OriginalCastCredit();
     [GeneratedRegex(@"^(?:The\s+)?" + OriginalCastLabel + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
