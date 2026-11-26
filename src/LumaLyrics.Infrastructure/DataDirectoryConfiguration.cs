@@ -35,7 +35,7 @@ public static class DataDirectoryConfiguration
         try{File.WriteAllText(temp,JsonSerializer.Serialize(new Location(1,root)),new UTF8Encoding(false));File.Move(temp,file,true);}
         finally{if(File.Exists(temp))File.Delete(temp);}
     }
-    internal static void ProtectFromGit(string root)
+    public static void ProtectFromGit(string root)
     {
         string file=Path.Combine(root,".gitignore");
         try{using var stream=new FileStream(file,FileMode.CreateNew);using var writer=new StreamWriter(stream,new UTF8Encoding(false));writer.Write("*\n");}

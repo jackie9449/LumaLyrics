@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-11-26 · 独立歌词库副本的缺词诊断
+
+- Probe 新增 `--diagnose-missing`，按有效资料库成员行及标准化指纹与精确时长去重后的录音统计状态。私人 JSON 汇总缺词原因和前 40 个专辑，可按原因或状态筛选，再跨专辑轮流抽样，记录完整查询返回的来源、自动判定及评分最高的 8 个候选。
+- 命令使用 SQLite 只读、不可变连接读取独立副本，遇到非空 WAL 或回滚日志时退出。报告在软件之外以同目录临时文件写入后替换；复用 `ProtectFromGit` 保护专用目录。标准输出只含数字和固定的统计字段。
+- Probe Release 构建 0 警告、0 错误；`scripts/test.ps1` 通过 Core 315/315、Infrastructure 757/757。合成数据库的 14 行有效成员对应 13 个录音，专项核对了八类状态、绑定优先级、原因与专辑排序、两种参数顺序、跨专辑抽样及输出脱敏。核验数据库散列、修改时间与目录文件清单；带 WAL 的输入、数据库输出路径和软件目录输出均被拒绝。
+- 用 52 个合成专辑验证报告的 40 项上限，用 11 个合成候选核对前 8 个、匹配评分与判定、来源部分不可用及仅网易云返回候选的情况。验证使用隔离副本与模拟来源，未读取个人资料或查询真实在线曲目。
+
 ## 2026-11-26 · 第三批「纸间」衬线字体回退与次级弹窗卡片化重构
 
 - 将「纸间」主题简体中文标题与歌词回退链从 `Georgia, SimSun` 调整为 `Georgia, Source Han Serif SC, Noto Serif SC, STZhongsong, FangSong, SimSun`，并在 `UiTypography.Display` 为日语（`Source Han Serif / Noto Serif JP / Yu Mincho / MS PMincho`）和繁体中文（`Source Han Serif TC / Noto Serif TC / PMingLiU`）提供对应衬线链，保留主题字体辨识度验证要求。
