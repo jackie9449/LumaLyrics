@@ -351,6 +351,62 @@ public sealed class LocalizedReleaseLookupTests
     }
 
     [Theory]
+    [InlineData("", true)]
+    [InlineData("hash", false)]
+    [InlineData("trial", false)]
+    [InlineData("duration", false)]
+    [InlineData("absent", false)]
+    public async Task VerifiedReleaseCanUseAnIdenticalAudioFile(string difference, bool accepted)
+    {
+        const long alternateId = SourceSongId + 900, alternateAlbum = SourceAlbumId + 900;
+        const string digest = "fedcba9865432101fedcba9865432101";
+        var fixture = new Fixture(lyric: "", keywordHit: false);
+        fixture.NetEaseOverride = uri =>
+        {
+            var query = Uri.UnescapeDataString(uri.Query);
+            if (uri.AbsolutePath == "/api/search/get" && query.Contains("type=1&", StringComparison.Ordinal)
+                && query.Contains(Source[0].Title, StringComparison.Ordinal))
+                return Json(new { code = 200, result = new { songs = new[]
+                {
+                    new { id = alternateId, name = Source[0].Title, artists = new[] { new { name = Source[0].Artist } },
+                        album = new { id = alternateAlbum, name = "Fixture Original Release" }, duration = Source[0].DurationMs }
+                } } });
+            if (uri.AbsolutePath == "/api/song/enhance/player/url")
+                return Json(new { code = 200, data = new[]
+                {
+                    new { id = SourceSongId, code = 200, type = "mp3", br = 320000, size = 7654321L,
+                        time = 180440, md5 = (string?)digest, freeTrialInfo = (object?)null },
+                    new { id = alternateId, code = 200, type = "mp3", br = 320000, size = 7654321L,
+                        time = difference == "duration" ? 179940 : 180440,
+                        md5 = difference == "hash" ? new string('a', 32) : difference == "absent" ? null : digest,
+                        freeTrialInfo = (object?)(difference == "trial" ? new { start = 10, end = 40 } : null) }
+                } });
+            if (uri.AbsolutePath == "/api/song/lyric" && query.Contains($"id={alternateId}&", StringComparison.Ordinal))
+                return Json(new { code = 200, lrc = new { lyric = Original } });
+            return null;
+        };
+        using var provider = fixture.Provider();
+        var track = Published[0];
+        var selected = AutomaticLyricsMatcher.Select(track, await provider.LookupAsync(track, default))?.Candidate;
+        Assert.Single(fixture.NetEaseRequests, path => path.StartsWith("/api/song/enhance/player/url?", StringComparison.Ordinal));
+        if (!accepted)
+        {
+            Assert.Null(selected);
+            Assert.DoesNotContain(fixture.NetEaseRequests, path => path.StartsWith($"/api/song/lyric?id={alternateId}&", StringComparison.Ordinal));
+            return;
+        }
+
+        Assert.NotNull(selected);
+        Assert.Equal(alternateId, selected.Id);
+        var binding = new LyricsBinding("fixture-binding", "fixture-track", selected.Content, selected.SourceLabel,
+            false, 0, false, ProviderJson: selected.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding, track));
+        var raw = JsonNode.Parse(selected.RawJson)!.AsObject();
+        raw["SameAudioEvidence"]!["SourceFile"]!["Md5"] = new string('a', 32);
+        Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
+    }
+
+    [Theory]
     [InlineData(" - EP")]
     [InlineData(" - Single")]
     [InlineData(" – EP")]

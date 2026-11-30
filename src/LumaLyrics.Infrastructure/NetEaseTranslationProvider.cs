@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using LumaLyrics.Core;
 namespace LumaLyrics.Infrastructure;
 
@@ -10,7 +11,8 @@ public sealed record TranslationCandidate(long Id,Track Track,string Original,st
     public string? InstrumentalEvidence {get;init;}
     public long? CatalogAlbumId {get;init;}
     public NetEaseReleaseEvidence? ReleaseEvidence {get;init;}
-    internal LyricsCandidate CatalogCandidate=>NetEaseTranslationProvider.CatalogCandidate(Id,Track,CatalogAlbumId,ReleaseEvidence);
+    public NetEaseSameAudioEvidence? SameAudioEvidence {get;init;}
+    internal LyricsCandidate CatalogCandidate=>NetEaseTranslationProvider.CatalogCandidate(Id,Track,CatalogAlbumId,ReleaseEvidence,SameAudioEvidence);
     internal LyricsCandidate Recording=>CatalogCandidate with
     {
         SyncedLyrics=Instrumental?null:Original,
@@ -18,7 +20,8 @@ public sealed record TranslationCandidate(long Id,Track Track,string Original,st
     };
     public LyricsCandidate OriginalCandidate=>Recording with
     {
-        RawJson=JsonSerializer.Serialize(new NetEaseOriginal("NetEase",Id,Track,Original,SourceUrl,Instrumental,InstrumentalEvidence,CatalogAlbumId,ReleaseEvidence,ArtistAliasEvidence))
+        RawJson=JsonSerializer.Serialize(new NetEaseOriginal("NetEase",Id,Track,Original,SourceUrl,Instrumental,
+            InstrumentalEvidence,CatalogAlbumId,ReleaseEvidence,ArtistAliasEvidence){SameAudioEvidence=SameAudioEvidence})
     };
     public LyricsCandidate OriginalCandidateFor(Track local)=>CompatibleRecording(local,OriginalCandidate);
 
@@ -33,7 +36,11 @@ public sealed record TranslationCandidate(long Id,Track Track,string Original,st
 }
 public sealed record NetEaseOriginal(string Provider,long Id,Track Track,string Original,string SourceUrl,bool Instrumental=false,
     string? InstrumentalEvidence=null,long? CatalogAlbumId=null,NetEaseReleaseEvidence? ReleaseEvidence=null,
-    NetEaseArtistAliasEvidence? ArtistAliasEvidence=null);
+    NetEaseArtistAliasEvidence? ArtistAliasEvidence=null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NetEaseSameAudioEvidence? SameAudioEvidence {get;init;}
+}
 public interface ITranslationProvider
 {
     Task<IReadOnlyList<TranslationCandidate>> LookupAsync(Track track,CancellationToken token);
@@ -164,10 +171,12 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         return score.Eligible && score.Score+1e-9>=.80 && local.DurationMs is >0 && source.DurationMs is >0
             && (MatchRules.AlbumMatches(local.Album,source.Album) || Math.Abs(local.DurationMs.Value-source.DurationMs.Value)<=2000);
     }
-    internal static LyricsCandidate CatalogCandidate(long id,Track track,long? albumId,NetEaseReleaseEvidence? evidence)
+    internal static LyricsCandidate CatalogCandidate(long id,Track track,long? albumId,NetEaseReleaseEvidence? evidence,
+        NetEaseSameAudioEvidence? sameAudio=null)
     {
         var candidate=new LyricsCandidate(id,track,null,null,false){ProviderName="NetEase"};
-        return evidence?.Confirm(candidate,albumId) is {} match?candidate with{CatalogMatch=match}:candidate;
+        var match=sameAudio is null?evidence?.Confirm(candidate,albumId):sameAudio.Confirm(candidate,albumId);
+        return match is null?candidate:candidate with{CatalogMatch=match};
     }
     public async Task<IReadOnlyList<TranslationCandidate>> LookupAsync(Track input,CancellationToken token)
     {
@@ -369,15 +378,32 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
     async Task<RecordingLookup> ReadLyricsAsync(Track track,IReadOnlyList<CatalogSong> matches,CancellationToken token,bool preferTranslation=true)
     {
         var found=new List<TranslationCandidate>();
+        bool hasTimed=false;
         foreach(var song in RankSongs(track,matches).DistinctBy(song=>song.Candidate.Id).Take(3))
         {
             if(await FetchLyricsAsync(song,token) is not {} lyrics)continue;
             found.Add(lyrics);
             var originalCandidate=lyrics.CompatibleRecording(track,lyrics.Recording);
-            if(AutomaticLyricsMatcher.Select(track,[originalCandidate]) is {Candidate.Instrumental:false}
-                && (!preferTranslation || !string.IsNullOrWhiteSpace(lyrics.Translated) || IsChineseOriginal(lyrics.Original)))break;
+            if(AutomaticLyricsMatcher.Select(track,[originalCandidate]) is not {Candidate.Instrumental:false})continue;
+            hasTimed=true;
+            if(!preferTranslation || !string.IsNullOrWhiteSpace(lyrics.Translated) || IsChineseOriginal(lyrics.Original))break;
         }
-        return new(found,found.Count==0?LyricsCatalogStatus.MatchedWithoutLyrics:LyricsCatalogStatus.None);
+        bool incomplete=false;
+        if(!hasTimed && found.All(candidate=>!candidate.Instrumental) && matches is [{ReleaseEvidence:{ } reference}])
+        {
+            long started=Environment.TickCount64;
+            try
+            {
+                if(await FindIdenticalAudioLyricsAsync(track,reference,token) is { } equivalent)found.Add(equivalent);
+            }
+            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or IOException or JsonException)
+            {
+                token.ThrowIfCancellationRequested();
+                LyricsLookupDiagnosis.TraceFailure(log,"NetEase","identical audio",started,ex);
+                incomplete=true;
+            }
+        }
+        return new(found,found.Count==0?LyricsCatalogStatus.MatchedWithoutLyrics:LyricsCatalogStatus.None,incomplete);
     }
 
     static bool IsChineseOriginal(string raw)

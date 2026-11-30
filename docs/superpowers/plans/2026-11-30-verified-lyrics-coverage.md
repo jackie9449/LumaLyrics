@@ -121,6 +121,29 @@ public async Task TranslatedTitleRequiresTheWholeRelease(string variant, int ind
 - [x] 将两边的逐曲时长和采用位置保留在可选的 `TranslatedTitle` 证据字段中。离线重读时验证曲名文字、时长、位置和唯一性。没有使用此路线的记录仍使用原字段。
 - [x] 匹配策略升至 16。联网复测曲目译名与时长不同的约束，在隔离副本比较新增原词和拒绝原因。验证既有本地原词和手动绑定。
 
+## 第四轮 · 同一音频文件的不同目录条目
+
+涉及 `NetEaseTranslationProvider.ReadLyricsAsync`、`NetEaseOriginal` 和 `LibraryPrefetcher.QualityOf`。已有发行核验的曲目缺原词时，可查同源的其他发行。只有曲名、艺人、版本与音频文件摘要一致，才使用另一条目已有的动态原词。
+
+- [x] 模拟已验证的专辑收录条目没有歌词，另一个目录条目有动态原词。两者返回完整 MP3 的同一摘要、时长、大小和码率。验证一致值可补查，摘要不同、缺少摘要、试听片段或文件时长不同都会拒绝。
+
+```csharp
+[InlineData("", true)]
+[InlineData("hash", false)]
+[InlineData("trial", false)]
+[InlineData("duration", false)]
+[InlineData("absent", false)]
+public async Task VerifiedReleaseCanUseAnIdenticalAudioFile(string difference, bool accepted)
+{
+    using var provider = CreateIdenticalAudioFixture(difference);
+    var result = await provider.LookupAsync(Published[0], default);
+    Assert.Equal(accepted, AutomaticLyricsMatcher.Select(Published[0], result) is not null);
+}
+```
+
+- [x] 使用同一来源的公开响应读取摘要、完整时长、格式、大小和码率。只有原发行核验已确认、仍缺有效动态原词且无明确纯音乐声明时发起补查。将目标录音证据与双方文件摘要随原词保存。
+- [x] 离线复查原发行、源记录 ID、音频文件和原词内容，保留旧记录兼容。策略升级至 17，包含相关单测、隔离 WPF 专项和真实来源复测。
+
 ## 后续迭代和验收
 
 1. 优先复查高频缺词专辑和已经手动找到原词的其他样本，包括译名、合唱署名和重发版。按每一类能证明的录音关系补一条正例和一条相邻的错误版本负例。

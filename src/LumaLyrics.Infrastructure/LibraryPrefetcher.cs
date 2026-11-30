@@ -304,9 +304,12 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                     if(saved is null || saved.Track is not { Title: not null, Artist: not null, Album: not null }
                         || saved.Original!=binding.Raw || saved.Instrumental!=binding.Instrumental || binding.Plain)return false;
                     if(saved.Instrumental && !NetEaseRecording.IsExplicitInstrumental(saved.InstrumentalEvidence??""))return false;
-                    var savedCandidate=NetEaseTranslationProvider.CatalogCandidate(saved.Id,saved.Track,saved.CatalogAlbumId,saved.ReleaseEvidence)
+                    var savedCandidate=NetEaseTranslationProvider.CatalogCandidate(saved.Id,saved.Track,saved.CatalogAlbumId,
+                        saved.ReleaseEvidence,saved.SameAudioEvidence)
                         with{SyncedLyrics=saved.Instrumental?null:saved.Original,Instrumental=saved.Instrumental};
-                    if(saved.ReleaseEvidence is null)savedCandidate=LegacyNetEaseRelease.Attach(savedCandidate,saved.CatalogAlbumId);
+                    if(saved.SameAudioEvidence is not null && (savedCandidate.CatalogMatch is null || saved.Instrumental))return false;
+                    if(saved.ReleaseEvidence is null && saved.SameAudioEvidence is null)
+                        savedCandidate=LegacyNetEaseRelease.Attach(savedCandidate,saved.CatalogAlbumId);
                     return NetEaseTranslationProvider.RecordingMatches(track,savedCandidate,saved.ArtistAliasEvidence,saved.CatalogAlbumId)
                         && AutomaticLyricsMatcher.Assess(savedCandidate).Accepted;
                 }
