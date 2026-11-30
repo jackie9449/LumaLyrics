@@ -16,6 +16,8 @@ public sealed class LiveCastReleaseTests
     [Theory]
     [InlineData("", 0, true)]
     [InlineData("legacy-offset-number", 0, true)]
+    [InlineData("same-duration-distinct-titles", 0, true)]
+    [InlineData("same-duration-shared-title", 0, false)]
     [InlineData("one-other-title", 0, true)]
     [InlineData("one-other-title", 2, false)]
     [InlineData("one-other-title", 3, true)]
@@ -46,6 +48,15 @@ public sealed class LiveCastReleaseTests
             false, 0, false, ProviderJson: candidate.RawJson);
         Assert.True(LibraryPrefetcher.QualityOf(binding, track));
         var raw = JsonNode.Parse(candidate.RawJson)!;
+        if (variant == "same-duration-distinct-titles")
+        {
+            var titles = raw["ReleaseEvidence"]!["LiveCast"]!["SimilarTitles"]!.AsArray();
+            Assert.Single(titles);
+            var saved = titles[0]!.DeepClone();
+            titles.Clear();
+            Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
+            titles.Add(saved);
+        }
         raw["ReleaseEvidence"]!["LiveCast"]!["SourceAlbumArtist"] = "Original Cast Other City";
         Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
     }
@@ -54,8 +65,9 @@ public sealed class LiveCastReleaseTests
     {
         public List<long> LyricRequests { get; } = [];
         public Track[] Tracks { get; } = Enumerable.Range(0, 6).Select(i =>
-            new Track(i == 3 ? "Fixture Song für's Fest [Live]" : $"Fixture Act {i} (Live)",
-                $"Fixture Performer {i}", PublishedAlbum, 162000 + 5000 * i)).ToArray();
+            new Track(i == 3 ? "Fixture Song für's Fest [Live]" : $"Fixture Act {(i == 2 && variant == "same-duration-shared-title" ? 0 : i)} (Live)",
+                $"Fixture Performer {i}", PublishedAlbum,
+                162000 + (i == 2 && variant is "same-duration-distinct-titles" or "same-duration-shared-title" ? 0 : 5000 * i))).ToArray();
 
         public object Apple(Uri uri)
         {
@@ -98,6 +110,7 @@ public sealed class LiveCastReleaseTests
         string Title(int index) => (variant, index) switch
         {
             ("one-other-title" or "two-other-titles", 2) => "Different Fixture Song",
+            ("same-duration-shared-title", 2) => "Fixture Act 0",
             ("two-other-titles", 3) => "Another Fixture Song",
             ("different-version", 3) => "Fixture Act 3 (Radio Edit)",
             (_, 3) => "Fixture Song für´s Fest",

@@ -57,7 +57,7 @@ public sealed record NetEaseAlbumTrackTiming(int Disc, int Number, double AppleM
     }
 
     internal static bool ConfirmsPosition(NetEaseAlbumTrackTiming[]? positions, int trackCount, int index,
-        Track apple, Track source, int allowedOutliers)
+        Track apple, Track source, int allowedOutliers, bool requireDistinctDuration = true)
     {
         if (positions is null || positions.Length != trackCount || index < 0 || index >= trackCount
             || !HasMatchingTimings(positions, allowedOutliers)) return false;
@@ -65,13 +65,18 @@ public sealed record NetEaseAlbumTrackTiming(int Disc, int Number, double AppleM
         var position = positions[index];
         if (position.AppleMs != apple.DurationMs || position.NetEaseMs != source.DurationMs
             || Math.Abs(position.AppleMs - position.NetEaseMs) > ToleranceMs) return false;
+        return !requireDistinctDuration || !SimilarDurationPositions(positions, index).Any();
+    }
+
+    internal static IEnumerable<int> SimilarDurationPositions(NetEaseAlbumTrackTiming[] positions, int index)
+    {
+        var position = positions[index];
         for (int i = 0; i < positions.Length; i++)
         {
             if (i == index) continue;
             var other = positions[i];
             if (Math.Abs(position.AppleMs - other.NetEaseMs) <= ToleranceMs
-                || Math.Abs(position.NetEaseMs - other.AppleMs) <= ToleranceMs) return false;
+                || Math.Abs(position.NetEaseMs - other.AppleMs) <= ToleranceMs) yield return i;
         }
-        return true;
     }
 }

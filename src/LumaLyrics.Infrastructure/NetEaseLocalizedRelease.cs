@@ -384,10 +384,15 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var current=appleSongs[i];
             var published=apple.Published.Songs[i];
+            var similarTitles=NetEaseAlbumTrackTiming.SimilarDurationPositions(timings,i)
+                .Select(index=>new NetEaseLiveCastTrackTitles(index,appleSongs[index].Track.Title,ordered[index].Candidate.Track.Title)).ToArray();
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,current.Id,album.Id,source.Candidate.Id,
                 album.Count,published.Track,current.Track,source.Candidate.Track)
             {
-                LiveCast=new(album.Artist,apple.Localized.Released,album.Released,i,timings,namedCast),
+                LiveCast=new(album.Artist,apple.Localized.Released,album.Released,i,timings,namedCast)
+                {
+                    SimilarTitles=similarTitles.Length==0?null:similarTitles
+                },
                 ApplePublished=apple.Published.Id==apple.Localized.Id?null:new(apple.Published.Id,published.Id)
             };
             if(proof.Confirm(source.Candidate,source.AlbumId) is {} match)
