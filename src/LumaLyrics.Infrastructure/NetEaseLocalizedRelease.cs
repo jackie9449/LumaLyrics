@@ -18,6 +18,8 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
     public ApplePublishedRecording? ApplePublished { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NetEaseLiveCastReleaseEvidence? LiveCast { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NetEaseBilingualAlbumEvidence? BilingualAlbum { get; init; }
 
     internal CatalogRecordingMatch? Confirm(LyricsCandidate candidate,long? albumId)
     {
@@ -26,12 +28,13 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
             || !ValidNames(Published) || !ValidNames(Japanese) || !ValidNames(Source))return null;
         if(ApplePublished is { } apple && (apple.ReleaseId<=0 || apple.ReleaseId==AppleReleaseId || apple.SongId<=0
             || Published.DurationMs!=Japanese.DurationMs))return null;
-        bool namesMatch=(TranslatedTitle,CreditDisplay,LiveCast) switch
+        bool namesMatch=(TranslatedTitle,CreditDisplay,LiveCast,BilingualAlbum) switch
         {
-            (null,null,null)=>SameReleasedTrack(Japanese,Source),
-            ({ } translated,null,null)=>translated.Confirms(Japanese,Source,TrackCount,ApplePublished is null?Published:null),
-            (null,{ } credits,null)=>credits.Confirms(Japanese,Source,TrackCount),
-            (null,null,{ } cast)=>cast.Confirms(Japanese,Source,TrackCount),
+            (null,null,null,null)=>SameReleasedTrack(Japanese,Source),
+            ({ } translated,null,null,null)=>translated.Confirms(Japanese,Source,TrackCount,ApplePublished is null?Published:null),
+            (null,{ } credits,null,null)=>credits.Confirms(Japanese,Source,TrackCount),
+            (null,null,{ } cast,null)=>cast.Confirms(Japanese,Source,TrackCount),
+            (null,null,null,{ } bilingual)=>bilingual.Confirms(Published,Japanese,Source,TrackCount),
             _=>false
         };
         if(!namesMatch
@@ -101,7 +104,8 @@ public sealed partial class NetEaseTranslationProvider
                 try{apple=await appleCatalog.FindAsync(track,token,preferChinese);}
                 catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
                 if(apple is null)return default;
-                if(requireMemberAlbumName && UniformLocalAlbumName(apple.Localized) is null)return new(null,false,apple);
+                if(requireMemberAlbumName && UniformLocalAlbumName(apple.Localized) is null
+                    && AppleReleaseCatalog.BilingualReleaseName(apple.Localized.Name) is null)return new(null,false,apple);
 
                 // Reuse evidence for the verified Apple edition. A track absent from the
                 // cached Apple album can still resolve through the normal catalog search.
@@ -186,6 +190,11 @@ public sealed partial class NetEaseTranslationProvider
         if((choices is null or {Length:0}) && baseAlbum!=queryAlbum)
             choices=await SearchReleasesAsync(apple,baseAlbum,token,allowOverLimit:false);
         var verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+        if(verified is {Count:0} && AppleReleaseCatalog.BilingualReleaseName(localized.Name) is {} names)
+        {
+            choices=await SearchReleaseNameAsync(apple,AppleReleaseCatalog.AlbumSearchName(names.Native),token);
+            verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+        }
         if(verified is null or {Count:>0} || UniformLocalAlbumName(localized) is not {} memberAlbum)return verified??[];
 
         // The album header can be romanized even when every member gives the same local name.
@@ -207,7 +216,7 @@ public sealed partial class NetEaseTranslationProvider
         foreach(var choice in choices)
         {
             // Some legacy values are release positions rather than track numbers within the disc.
-            bool needsDiscNumbers=SameLiveCastRelease(apple.Localized,choice)
+            bool needsDiscNumbers=SameLiveCastRelease(apple.Localized,choice) || SameBilingualRelease(apple.Localized,choice)
                 || SameOrdinaryRelease(apple,choice) && AppleReleaseCatalog.HasExtendedPlaySuffix(apple.Localized.Name)
                     && !AppleReleaseCatalog.HasExtendedPlaySuffix(choice.Name);
             using var detail=needsDiscNumbers
@@ -254,7 +263,11 @@ public sealed partial class NetEaseTranslationProvider
 
     static bool SameRelease(AppleLocalizedRelease apple,CatalogAlbum other)
         =>other.Count==apple.Localized.Count && (SameOrdinaryRelease(apple,other) || SameReleaseWithCredits(apple,other)
-            || SameLiveCastRelease(apple.Localized,other));
+            || SameLiveCastRelease(apple.Localized,other) || SameBilingualRelease(apple.Localized,other));
+
+    static bool SameBilingualRelease(AppleCatalogAlbum apple,CatalogAlbum other)
+        =>other.Count>=5 && NetEaseBilingualAlbumEvidence.HasCompatibleAlbum(apple.Name,other.Name,apple.Artist,other.Artist,
+            apple.Released,other.Released);
 
     static bool SameLiveCastRelease(AppleCatalogAlbum apple,CatalogAlbum other)
         =>other.Count>=5 && NetEaseLiveCastReleaseEvidence.HasCompatibleAlbum(apple.Name,other.Name,
@@ -285,6 +298,7 @@ public sealed partial class NetEaseTranslationProvider
         bool differentAlbumCredits=!SameOrdinaryRelease(apple,album);
         if(differentAlbumCredits && !exactPositions)return [];
         if(differentAlbumCredits && SameLiveCastRelease(apple.Localized,album))return ConfirmLiveCastAlbum(apple,album,ordered);
+        bool bilingualAlbum=differentAlbumCredits && SameBilingualRelease(apple.Localized,album);
         bool closeDates=ReleaseDatesClose(apple.Localized,album);
         int durationTolerance=exactPositions && closeDates?2000:1000;
         var durationDifferences=new double[ordered.Length];
@@ -297,7 +311,11 @@ public sealed partial class NetEaseTranslationProvider
             var recording=source.Candidate.Track;
             if(source.AlbumId!=album.Id || string.IsNullOrWhiteSpace(recording.Artist)
                 || recording.DurationMs is not >0 || !double.IsFinite(recording.DurationMs.Value))return [];
-            if(differentAlbumCredits)
+            if(bilingualAlbum)
+            {
+                if(!NetEaseBilingualAlbumEvidence.SameTrack(localized.Track,recording))return [];
+            }
+            else if(differentAlbumCredits)
             {
                 if(!NetEaseReleaseCreditEvidence.HasCompatibleTitle(localized.Track,recording))return [];
             }
@@ -335,11 +353,14 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var localized=appleSongs[i];
             var published=apple.Published.Songs[i];
+            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,localized.Id,album.Id,source.Candidate.Id,
                 album.Count,published.Track,localized.Track,source.Candidate.Track)
             {
                 TranslatedTitle=translatedTitles[i]?new(i,fullTimings!):null,
-                CreditDisplay=differentAlbumCredits?new(apple.Localized.Artist,album.Artist,
+                CreditDisplay=differentAlbumCredits && !bilingualAlbum?new(apple.Localized.Artist,album.Artist,
+                    apple.Localized.Released,album.Released,i,fullTimings!):null,
+                BilingualAlbum=bilingualAlbum?new(apple.Localized.Name,apple.Localized.Artist,album.Artist,
                     apple.Localized.Released,album.Released,i,fullTimings!):null,
                 ApplePublished=apple.Published.Id==apple.Localized.Id?null:new(apple.Published.Id,published.Id)
             };
@@ -384,6 +405,7 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var current=appleSongs[i];
             var published=apple.Published.Songs[i];
+            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
             var similarTitles=NetEaseAlbumTrackTiming.SimilarDurationPositions(timings,i)
                 .Select(index=>new NetEaseLiveCastTrackTitles(index,appleSongs[index].Track.Title,ordered[index].Candidate.Track.Title)).ToArray();
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,current.Id,album.Id,source.Candidate.Id,

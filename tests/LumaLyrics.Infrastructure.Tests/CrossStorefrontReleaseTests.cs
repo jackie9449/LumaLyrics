@@ -12,6 +12,10 @@ public sealed class CrossStorefrontReleaseTests
 
     [Theory]
     [InlineData("", true)]
+    [InlineData("bilingual-album", true)]
+    [InlineData("bilingual-album-shared-duration", true)]
+    [InlineData("bilingual-album-target-duration", false)]
+    [InlineData("wrong-bilingual-album", false)]
     [InlineData("different-album", false)]
     [InlineData("different-artist", false)]
     [InlineData("different-date", false)]
@@ -29,6 +33,12 @@ public sealed class CrossStorefrontReleaseTests
             Assert.Equal(PublishedAlbum, release!.Published.Id);
             Assert.Equal(AlternateAlbum, release.Localized.Id);
             Assert.Equal("合成曲名1", release.FindDistinctRecording(Local)!.Value.Localized.Title);
+            if (variant == "bilingual-album-shared-duration")
+            {
+                var ambiguous = Local with { Title = "Fixture Track 2", DurationMs = 185000 };
+                Assert.Null(release.FindDistinctRecording(ambiguous));
+                Assert.Null(await catalog.FindAsync(ambiguous, default));
+            }
         }
     }
 
@@ -63,17 +73,32 @@ public sealed class CrossStorefrontReleaseTests
         {
             wrapperType = "collection", collectionId = id, artistName = Artist,
             artistId = id != PublishedAlbum && variant == "different-artist" ? 83002 : 83001,
-            collectionName = id != PublishedAlbum && variant == "different-album" ? "Other Fixture Album" : Album,
+            collectionName = AlbumName(id),
             releaseDate = id != PublishedAlbum && variant == "different-date" ? "2020-01-02" : "2020-01-01", trackCount = 6
         };
 
         object Song(long id, int index) => new
         {
-            kind = "song", collectionId = id, trackId = id * 100 + index, artistName = Artist, collectionName = Album,
+            kind = "song", collectionId = id, trackId = id * 100 + index, artistName = Artist, collectionName = AlbumName(id),
             trackName = id == PublishedAlbum ? $"Fixture Track {index}" : $"合成曲名{index}"
                 + (variant == "different-version" && index == 2 ? " (Demo)" : ""),
             discNumber = 1, trackNumber = id != PublishedAlbum && variant == "different-order" && index <= 2 ? 3 - index : index,
-            trackTimeMillis = 180000 + (index - 1) * 5000 + (id != PublishedAlbum && variant == "different-duration" && index == 2 ? 1 : 0)
+            trackTimeMillis = 180000 + DurationIndex(index) * 5000 + (id != PublishedAlbum && variant == "different-duration" && index == 2 ? 1 : 0)
+        };
+
+        string AlbumName(long id) => id == PublishedAlbum ? Album : variant switch
+        {
+            "different-album" => "Other Fixture Album",
+            "wrong-bilingual-album" => "合成ランタン - Other Fixture Album",
+            "bilingual-album" or "bilingual-album-shared-duration" or "bilingual-album-target-duration" => "合成ランタン - " + Album,
+            _ => Album
+        };
+
+        int DurationIndex(int index) => (variant, index) switch
+        {
+            ("bilingual-album-shared-duration", 3) => 1,
+            ("bilingual-album-target-duration", 3) => 0,
+            _ => index - 1
         };
     }
 }

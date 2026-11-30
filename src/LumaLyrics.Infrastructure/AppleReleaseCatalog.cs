@@ -10,11 +10,14 @@ internal sealed record AppleCatalogSong(long Id,long AlbumId,int Disc,int Number
 internal sealed record AppleCatalogAlbum(long Id,long ArtistId,string Name,string Artist,int Count,DateOnly? Released,IReadOnlyList<AppleCatalogSong> Songs);
 internal sealed record AppleLocalizedRelease(AppleCatalogAlbum Published,AppleCatalogAlbum Localized)
 {
+    internal bool HasDistinctDuration(double? duration)
+        => Published.Id==Localized.Id || AppleReleaseCatalog.HasDistinctDuration(Published,duration);
+
     internal (Track Published,Track Localized)? FindDistinctRecording(Track track)
     {
         var matches=Published.Songs.Zip(Localized.Songs)
             .Where(pair=>CatalogRecordingMatch.MatchesLocal(track,pair.First.Track,pair.Second.Track)).Take(2).ToArray();
-        if(matches.Length!=1)return null;
+        if(matches.Length!=1 || !HasDistinctDuration(matches[0].First.Track.DurationMs))return null;
         var (published,localized)=matches[0];
         var name=localized.Track;
         return name.Title.Equals(track.Title,StringComparison.OrdinalIgnoreCase)
@@ -122,10 +125,10 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
             current.Misses.Remove(songKey);
             if(current.Releases.TryGetValue(albumKey,out var cached) && cached.Expires>now)
             {
-                int matched=cached.Release.Published.Songs.Zip(cached.Release.Localized.Songs)
-                    .Where(pair=>CatalogRecordingMatch.MatchesLocal(track,pair.First.Track,pair.Second.Track)).Take(2).Count();
-                if(matched==1)return cached.Release;
-                if(matched>1)return null;
+                var matched=cached.Release.Published.Songs.Zip(cached.Release.Localized.Songs)
+                    .Where(pair=>CatalogRecordingMatch.MatchesLocal(track,pair.First.Track,pair.Second.Track)).Take(2).ToArray();
+                if(matched.Length>0)return matched.Length==1 && cached.Release.HasDistinctDuration(matched[0].First.Track.DurationMs)
+                    ?cached.Release:null;
             }
 
             var release=await SearchAsync(track,chinese,featured,token);
@@ -162,6 +165,16 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     internal static bool HasExtendedPlaySuffix(string album)
         =>ReleaseSuffix().Match(album).Value.TrimEnd().EndsWith("EP",StringComparison.OrdinalIgnoreCase);
+
+    internal static (string Native,string Latin)? BilingualReleaseName(string album)
+    {
+        if(string.IsNullOrWhiteSpace(album))return null;
+        string title=AlbumSearchName(album);
+        bool delimitedReading=title.EndsWith('-') && title.Contains(" -",StringComparison.Ordinal);
+        if(MatchRules.SplitBilingualTitle(title,allowWhitespace:delimitedReading) is not {} names)return null;
+        string suffix=album[title.Length..];
+        return (names.Native+suffix,names.Latin.Trim('-')+suffix);
+    }
 
     sealed record AlbumAnchor(long AlbumId, AppleCatalogSong? Published=null, AppleCatalogSong? Localized=null)
     {
@@ -244,7 +257,13 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
     static bool SameAlternateHeader(AppleCatalogAlbum published,AppleCatalogAlbum localized)
         =>published.ArtistId==localized.ArtistId && published.Count==localized.Count && published.Count>=5
             && published.Released is {} date && date==localized.Released
-            && CatalogRecordingMatch.SameName(published.Name,localized.Name);
+            && (CatalogRecordingMatch.SameName(published.Name,localized.Name) || HasBilingualAlternateName(published,localized));
+
+    static bool HasBilingualAlternateName(AppleCatalogAlbum published,AppleCatalogAlbum localized)
+        =>BilingualReleaseName(localized.Name) is {} alias && MatchRules.CatalogAlbumMatches(published.Name,alias.Latin);
+
+    internal static bool HasDistinctDuration(AppleCatalogAlbum album,double? duration)
+        =>album.Songs.Count(song=>song.Track.DurationMs==duration)==1;
 
     async Task<AlbumAnchor[]> DiscoverAlbumAsync(Track track,string songTerm,AppleCatalogSong[] us,string? storefront,CancellationToken token)
     {
@@ -309,8 +328,12 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
     {
         if(localized is null || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)return null;
         bool differentIds=published.Id!=localized.Id;
-        if(differentIds && (!SameAlternateHeader(published,localized)
-            || published.Songs.Select(song=>song.Track.DurationMs).Distinct().Count()!=published.Count))return null;
+        if(differentIds)
+        {
+            int distinctDurations=published.Songs.Select(song=>song.Track.DurationMs).Distinct().Count();
+            if(!SameAlternateHeader(published,localized) || distinctDurations!=published.Count
+                && (distinctDurations<5 || !HasBilingualAlternateName(published,localized)))return null;
+        }
         int matched=0;
         for(int i=0;i<published.Count;i++)
         {
@@ -322,7 +345,8 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
             if(!samePosition || !MatchRules.SameRecordingVersion(display.Track,actual.Track))return null;
             if(CatalogRecordingMatch.MatchesLocal(track,display.Track,actual.Track))
             {
-                if(anchor is not null && !SamePosition(display,anchor))return null;
+                if(anchor is not null && !SamePosition(display,anchor)
+                    || differentIds && !HasDistinctDuration(published,display.Track.DurationMs))return null;
                 matched++;
             }
         }
