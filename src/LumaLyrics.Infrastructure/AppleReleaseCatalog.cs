@@ -181,6 +181,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
         AlbumAnchor? anchor=singles.Length==1?new(singles[0].AlbumId,singles[0]):null;
         AppleCatalogAlbum? published=null;
+        string? missingStorefront=null;
         foreach(string storefront in chinese?ChineseStorefronts:featured?FeaturedReleaseStorefronts:JapaneseStorefronts)
         {
             AppleCatalogSong? displayName=null;
@@ -201,6 +202,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
             }
 
             var native=await GetAlbumAsync(anchor.AlbumId,storefront,token);
+            if(native is null)missingStorefront??=storefront;
             if(VerifyRelease(track,published,WithSearchNames(native,displayName),anchor.Song) is {} release)return release;
 
             // A fallback storefront can also have a different name in search and lookup.
@@ -213,8 +215,33 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
                     return named;
             }
         }
-        return null;
+        return published is {Count:>=5,Released:not null} && missingStorefront is not null
+            ?await FindAlternateStorefrontEditionAsync(track,published,anchor?.Published,missingStorefront,token):null;
     }
+
+    async Task<AppleLocalizedRelease?> FindAlternateStorefrontEditionAsync(Track track,AppleCatalogAlbum published,
+        AppleCatalogSong? anchor,string storefront,CancellationToken token)
+    {
+        var albums=await SearchAlbumsAsync(Uri.EscapeDataString(AlbumSearchName(published.Name)),storefront,token);
+        var choices=albums.Where(album=>album.Id!=published.Id && SameAlternateHeader(published,album))
+            .DistinctBy(album=>album.Id).Take(3).ToArray();
+        if(choices.Length>2)return null;
+
+        AppleLocalizedRelease? match=null;
+        foreach(var choice in choices)
+        {
+            var candidate=await GetAlbumAsync(choice.Id,storefront,token);
+            if(VerifyRelease(track,published,candidate,anchor) is not {} verified)continue;
+            if(match is not null)return null;
+            match=verified;
+        }
+        return match;
+    }
+
+    static bool SameAlternateHeader(AppleCatalogAlbum published,AppleCatalogAlbum localized)
+        =>published.ArtistId==localized.ArtistId && published.Count==localized.Count && published.Count>=5
+            && published.Released is {} date && date==localized.Released
+            && CatalogRecordingMatch.SameName(published.Name,localized.Name);
 
     async Task<AlbumAnchor[]> DiscoverAlbumAsync(Track track,string songTerm,AppleCatalogSong[] us,string? storefront,CancellationToken token)
     {
@@ -277,13 +304,19 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     static AppleLocalizedRelease? VerifyRelease(Track track,AppleCatalogAlbum published,AppleCatalogAlbum? localized,AppleCatalogSong? anchor)
     {
-        if(localized is null || published.Id!=localized.Id || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)return null;
+        if(localized is null || published.ArtistId!=localized.ArtistId || published.Count!=localized.Count)return null;
+        bool differentIds=published.Id!=localized.Id;
+        if(differentIds && (!SameAlternateHeader(published,localized)
+            || published.Songs.Select(song=>song.Track.DurationMs).Distinct().Count()!=published.Count))return null;
         int matched=0;
         for(int i=0;i<published.Count;i++)
         {
             var display=published.Songs[i];
             var actual=localized.Songs[i];
-            if(!SamePosition(display,actual) || !MatchRules.SameRecordingVersion(display.Track,actual.Track))return null;
+            bool samePosition=differentIds
+                ?display.Disc==actual.Disc && display.Number==actual.Number && display.Track.DurationMs==actual.Track.DurationMs
+                :SamePosition(display,actual);
+            if(!samePosition || !MatchRules.SameRecordingVersion(display.Track,actual.Track))return null;
             if(CatalogRecordingMatch.MatchesLocal(track,display.Track,actual.Track))
             {
                 if(anchor is not null && !SamePosition(display,anchor))return null;

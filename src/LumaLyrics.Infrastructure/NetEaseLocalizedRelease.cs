@@ -5,6 +5,8 @@ using LumaLyrics.Core;
 
 namespace LumaLyrics.Infrastructure;
 
+public sealed record ApplePublishedRecording(long ReleaseId,long SongId);
+
 public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long AppleSongId,long SourceAlbumId,long SourceSongId,
     int TrackCount,Track Published,Track Japanese,Track Source)
 {
@@ -12,12 +14,16 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
     public NetEaseTranslatedTitleEvidence? TranslatedTitle { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NetEaseReleaseCreditEvidence? CreditDisplay { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ApplePublishedRecording? ApplePublished { get; init; }
 
     internal CatalogRecordingMatch? Confirm(LyricsCandidate candidate,long? albumId)
     {
         if(AppleReleaseId<=0 || AppleSongId<=0 || SourceAlbumId<=0 || SourceSongId<=0 || TrackCount<=0
             || SourceAlbumId!=albumId || candidate.Id!=SourceSongId || candidate.Track!=Source
             || !ValidNames(Published) || !ValidNames(Japanese) || !ValidNames(Source))return null;
+        if(ApplePublished is { } apple && (apple.ReleaseId<=0 || apple.ReleaseId==AppleReleaseId || apple.SongId<=0
+            || Published.DurationMs!=Japanese.DurationMs))return null;
         bool namesMatch=(TranslatedTitle,CreditDisplay) switch
         {
             (null,null)=>SameReleasedTrack(Japanese,Source),
@@ -273,12 +279,14 @@ public sealed partial class NetEaseTranslationProvider
             if(confirmedSections is not null && !confirmedSections[i])continue;
             var source=ordered[i];
             var localized=appleSongs[i];
+            var published=apple.Published.Songs[i];
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,localized.Id,album.Id,source.Candidate.Id,
-                album.Count,apple.Published.Songs[i].Track,localized.Track,source.Candidate.Track)
+                album.Count,published.Track,localized.Track,source.Candidate.Track)
             {
                 TranslatedTitle=translatedTitles[i]?new(i,fullTimings!):null,
                 CreditDisplay=differentAlbumCredits?new(apple.Localized.Artist,album.Artist,
-                    apple.Localized.Released,album.Released,i,fullTimings!):null
+                    apple.Localized.Released,album.Released,i,fullTimings!):null,
+                ApplePublished=apple.Published.Id==apple.Localized.Id?null:new(apple.Published.Id,published.Id)
             };
             // Edition comparison allows rounding and fades on neighbouring tracks.
             // A track can only be used when its own stricter duration and credit checks pass.
