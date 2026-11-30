@@ -3,12 +3,8 @@ using LumaLyrics.Core;
 
 namespace LumaLyrics.Infrastructure;
 
-public sealed record NetEaseAlbumTrackTiming(int Disc, int Number, double AppleMs, double NetEaseMs);
-
 public sealed partial record NetEaseTranslatedTitleEvidence(int TrackIndex, NetEaseAlbumTrackTiming[] Positions)
 {
-    const double ToleranceMs = 150;
-
     [GeneratedRegex(@"\b(?:cover|ver(?:sion)?|edit|remaster(?:ed)?|mix|live|rework|arrange(?:d|ment)?|unplugged|demo|acoustic|off[\s-]*vocal|karaoke|instrumental)\b|翻唱|現場|现场|伴奏|重录|重錄|カバー|ライブ|ライヴ|リミックス",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex VersionLabel();
@@ -26,7 +22,16 @@ public sealed partial record NetEaseTranslatedTitleEvidence(int TrackIndex, NetE
 
     static bool HasNativeTitle(string value) => AppleReleaseCatalog.HasHan(value) || AppleReleaseCatalog.HasJapaneseKana(value);
 
-    internal static bool HasMatchingTimings(NetEaseAlbumTrackTiming[] positions)
+    internal bool Confirms(Track apple, Track source, int trackCount)
+        => CanCompare(apple, source) && NetEaseAlbumTrackTiming.ConfirmsPosition(
+            Positions, trackCount, TrackIndex, apple, source, allowedOutliers: 1);
+}
+
+public sealed record NetEaseAlbumTrackTiming(int Disc, int Number, double AppleMs, double NetEaseMs)
+{
+    const double ToleranceMs = 150;
+
+    internal static bool HasMatchingTimings(NetEaseAlbumTrackTiming[]? positions, int allowedOutliers)
     {
         if (positions is not { Length: >= 5 and <= 200 }) return false;
         int close = 0, disc = 1, number = 1;
@@ -43,21 +48,22 @@ public sealed partial record NetEaseTranslatedTitleEvidence(int TrackIndex, NetE
             if (Math.Abs(entry.AppleMs - entry.NetEaseMs) <= ToleranceMs) close++;
             number++;
         }
-        return close >= 5 && positions.Length - close <= 1;
+        return close >= 5 && positions.Length - close <= allowedOutliers;
     }
 
-    internal bool Confirms(Track apple, Track source, int trackCount)
+    internal static bool ConfirmsPosition(NetEaseAlbumTrackTiming[]? positions, int trackCount, int index,
+        Track apple, Track source, int allowedOutliers)
     {
-        if (Positions is null || Positions.Length != trackCount || TrackIndex < 0 || TrackIndex >= trackCount
-            || !CanCompare(apple, source) || !HasMatchingTimings(Positions)) return false;
+        if (positions is null || positions.Length != trackCount || index < 0 || index >= trackCount
+            || !HasMatchingTimings(positions, allowedOutliers)) return false;
 
-        var position = Positions[TrackIndex];
+        var position = positions[index];
         if (position.AppleMs != apple.DurationMs || position.NetEaseMs != source.DurationMs
             || Math.Abs(position.AppleMs - position.NetEaseMs) > ToleranceMs) return false;
-        for (int i = 0; i < Positions.Length; i++)
+        for (int i = 0; i < positions.Length; i++)
         {
-            if (i == TrackIndex) continue;
-            var other = Positions[i];
+            if (i == index) continue;
+            var other = positions[i];
             if (Math.Abs(position.AppleMs - other.NetEaseMs) <= ToleranceMs
                 || Math.Abs(position.NetEaseMs - other.AppleMs) <= ToleranceMs) return false;
         }

@@ -29,6 +29,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
     const string Us = "country=us", Japan = "country=jp&lang=ja_jp", Taiwan = "country=tw&lang=zh_tw", HongKong = "country=hk&lang=zh_hk";
     static readonly string[] JapaneseStorefronts = [Japan];
     static readonly string[] ChineseStorefronts = [Taiwan, HongKong, Japan];
+    static readonly string[] FeaturedReleaseStorefronts = [Japan, Taiwan, HongKong];
     const int SearchLimit=24;
     const int MaximumTracks=200;
     const int ReleaseCacheCapacity=64;
@@ -62,18 +63,20 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         string[] fields=[track.Title,track.Album,track.Artist];
         bool chinese=!fields.Any(HasJapaneseKana) && !fields.Any(JapaneseKana.HasMarkedVowel)
             && (preferChinese || IsLatinArtist(track.Artist) && fields.Any(HasHan));
+        bool featured=NetEaseReleaseCreditEvidence.WithoutFeaturing(track.Album)!=track.Album;
         long started=Environment.TickCount64;
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(TimeSpan.FromSeconds(chinese?45:25));
+        budget.CancelAfter(TimeSpan.FromSeconds(chinese || featured?45:25));
         try
         {
-            var release=await FindWithinBudgetAsync(track,chinese,budget.Token);
+            var release=await FindWithinBudgetAsync(track,chinese,featured,budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             if (log?.VerboseEnabled == true)
             {
                 string outcome=release is null?"candidates=0 reason=no verified release chosen=(none)"
                     :$"candidates=1 reason=verified release chosen=Apple #{release.Published.Id} tracks={release.Published.Count}";
-                log.Debug("AppleCatalog",$"route=Apple {(chinese?"US+TW/HK/JP":"US+JP")} elapsedMs={Environment.TickCount64-started} {outcome}");
+                string storefronts=chinese?"US+TW/HK/JP":featured?"US+JP/TW/HK":"US+JP";
+                log.Debug("AppleCatalog",$"route=Apple {storefronts} elapsedMs={Environment.TickCount64-started} {outcome}");
             }
             return release;
         }
@@ -105,7 +108,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         }
     }
 
-    async Task<AppleLocalizedRelease?> FindWithinBudgetAsync(Track track,bool chinese,CancellationToken token)
+    async Task<AppleLocalizedRelease?> FindWithinBudgetAsync(Track track,bool chinese,bool featured,CancellationToken token)
     {
         var current=Volatile.Read(ref cache);
         var songKey=(track.Fingerprint,track.DurationMs,chinese);
@@ -125,7 +128,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
                 if(matched>1)return null;
             }
 
-            var release=await SearchAsync(track,chinese,token);
+            var release=await SearchAsync(track,chinese,featured,token);
             token.ThrowIfCancellationRequested();
             if(release is null)
             {
@@ -162,7 +165,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         public AppleCatalogSong? Song => Published ?? Localized;
     }
 
-    async Task<AppleLocalizedRelease?> SearchAsync(Track track,bool chinese,CancellationToken token)
+    async Task<AppleLocalizedRelease?> SearchAsync(Track track,bool chinese,bool featured,CancellationToken token)
     {
         string songTerm=Uri.EscapeDataString(track.Title+" "+track.Artist);
         var usSongs=await SearchSongsAsync(songTerm,Us,token);
@@ -178,7 +181,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
         AlbumAnchor? anchor=singles.Length==1?new(singles[0].AlbumId,singles[0]):null;
         AppleCatalogAlbum? published=null;
-        foreach(string storefront in chinese?ChineseStorefronts:JapaneseStorefronts)
+        foreach(string storefront in chinese?ChineseStorefronts:featured?FeaturedReleaseStorefronts:JapaneseStorefronts)
         {
             AppleCatalogSong? displayName=null;
             if(anchor is null)

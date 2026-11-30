@@ -47,20 +47,66 @@ public sealed class TranslatedTitleReleaseTests
         Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
     }
 
-    sealed class Fixture(string variant)
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("legacy-no-positions", true)]
+    [InlineData("legacy-conflicting-positions", false)]
+    [InlineData("conflicting-guest-credit", false)]
+    [InlineData("wrong-version", false)]
+    [InlineData("different-album-artist", false)]
+    [InlineData("different-recording-length", false)]
+    [InlineData("same-script-mismatch", false)]
+    [InlineData("unknown-release-date", false)]
+    [InlineData("ambiguous-duration", false)]
+    public async Task DisplayCreditsRequireTheVerifiedRelease(string variant, bool accepted)
+    {
+        var fixture = new Fixture(variant, creditedTitles: true);
+        using var provider = fixture.Provider();
+        var track = fixture.Tracks[0];
+        var result = await provider.LookupAsync(track, default);
+        var chosen = AutomaticLyricsMatcher.Select(track, result)?.Candidate;
+        if (!accepted)
+        {
+            Assert.Null(chosen);
+            Assert.DoesNotContain(NetEaseSong, fixture.LyricRequests);
+            Assert.False(fixture.UsedNumberedAlbumEndpoint);
+            return;
+        }
+
+        Assert.NotNull(chosen);
+        Assert.Equal(NetEaseSong, chosen.Id);
+        Assert.Equal(variant == "legacy-no-positions", fixture.UsedNumberedAlbumEndpoint);
+        Assert.Contains("(feat.", track.Title, StringComparison.Ordinal);
+        Assert.Equal("Fixture Title 0", chosen.Track.Title);
+        var binding = new LyricsBinding("fixture-binding", "fixture-track", chosen.Content, chosen.SourceLabel,
+            false, 0, false, ProviderJson: chosen.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding, track));
+
+        var raw = JsonNode.Parse(chosen.RawJson)!.AsObject();
+        var evidence = raw["ReleaseEvidence"]!["CreditDisplay"]!.AsObject();
+        evidence["SourceAlbumArtist"] = "Other Fixture Artist";
+        Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
+    }
+
+    sealed class Fixture(string variant, bool creditedTitles = false)
     {
         public Track[] Tracks { get; } = Enumerable.Range(0, 6).Select(i =>
-            new Track($"Fixture Title {i}", Artist, Album,
+            new Track($"Fixture Title {i}" + (creditedTitles ? i == 4 ? " (feat. Fixture Singer (Choir))" : " (feat. Fixture Singer)" : ""), Artist,
+                creditedTitles ? Album + " (feat. Fixture Singer)" : Album,
                 178000 + (variant == "ambiguous-duration" && i == 2 ? 0 : i) * 6000)).ToArray();
         public List<long> LyricRequests { get; } = [];
+        public bool UsedNumberedAlbumEndpoint { get; private set; }
 
         public ResilientLyricsProvider Provider() => new(new EmptyLyricsProvider(), new NetEaseTranslationProvider(
             new Handler(NetEase), TimeSpan.Zero, new Handler(Apple)));
 
         object Apple(Uri uri)
         {
+            if (creditedTitles && uri.Query.Contains("country=jp", StringComparison.Ordinal))
+                return new { results = Array.Empty<object>() };
             var header = new { wrapperType = "collection", collectionId = AppleAlbum, artistId = 920001,
-                collectionName = Album, artistName = Artist, trackCount = Tracks.Length, releaseDate = "2020-01-01" };
+                collectionName = Tracks[0].Album, artistName = creditedTitles ? Artist + " Vs. Fixture Guests" : Artist,
+                trackCount = Tracks.Length, releaseDate = "2020-01-01" };
             var songs = Tracks.Select((t, i) => (object)new
             {
                 kind = "song", trackId = AppleSong + i, collectionId = AppleAlbum,
@@ -79,23 +125,39 @@ public sealed class TranslatedTitleReleaseTests
                 LyricRequests.Add(id);
                 return new { code = 200, lrc = new { lyric = Original } };
             }
+            bool numberedEndpoint = uri.AbsolutePath == $"/api/v1/album/{NetEaseAlbum}";
+            UsedNumberedAlbumEndpoint |= numberedEndpoint;
             var songs = Tracks.Select((t, i) => (object)new
             {
                 id = NetEaseSong + i,
                 name = i == 1 && variant == "same-script-mismatch" ? "Unrelated Fixture Name"
-                    : $"合成曲名{i}" + (i == 1 && variant == "wrong-version" ? " (Demo)" : ""),
-                artists = new[] { new { name = Artist } },
-                duration = t.DurationMs + (i == 5 || variant == "second-edit" && i == 1 ? 4800 : 45),
+                    : (creditedTitles ? $"Fixture Title {i}" : $"合成曲名{i}") + SourceAnnotation(i),
+                artists = new[] { new { name = creditedTitles ? "合成ボーカル" : Artist } },
+                duration = t.DurationMs + (variant == "different-recording-length" && i == 1 ? 175
+                    : !creditedTitles && (i == 5 || variant == "second-edit" && i == 1) ? 4800 : 45),
                 album = new { id = NetEaseAlbum, name = Album },
-                disc = "1", position = variant == "reordered" && i < 2 ? 2 - i : i + 1
+                disc = "1", position = variant == "legacy-no-positions" && !numberedEndpoint ? 0
+                    : (variant == "reordered" || variant == "legacy-conflicting-positions" && !numberedEndpoint) && i < 2 ? 2 - i : i + 1
             }).ToArray();
-            var album = new { id = NetEaseAlbum, name = Album, size = Tracks.Length, publishTime = 1579046400000L,
+            var album = new { id = NetEaseAlbum, name = Album, size = Tracks.Length,
+                publishTime = variant == "unknown-release-date" ? 0L : creditedTitles ? 1577923200000L : 1579046400000L,
                 artist = new { name = variant == "different-album-artist" ? "Other Fixture Artist" : Artist }, songs };
-            if (uri.AbsolutePath == $"/api/album/{NetEaseAlbum}") return new { code = 200, album };
+            if (uri.AbsolutePath == $"/api/album/{NetEaseAlbum}" || numberedEndpoint) return new { code = 200, album };
             if (uri.Query.Contains("type=10", StringComparison.Ordinal))
+            {
+                if (creditedTitles && Uri.UnescapeDataString(uri.Query).Contains("(feat.", StringComparison.Ordinal))
+                    return new { code = 200, result = new { albumCount = 0, albums = Array.Empty<object>() } };
                 return new { code = 200, result = new { albumCount = 1, albums = new[] { album } } };
+            }
             return new { code = 200, result = new { songs } };
         }
+
+        string SourceAnnotation(int index) => (index, variant) switch
+        {
+            (1, "wrong-version") => " (Demo)",
+            (1, "conflicting-guest-credit") => " (feat. Other Fixture Singer)",
+            _ => ""
+        };
     }
 
     sealed class Handler(Func<Uri, object> respond) : HttpMessageHandler

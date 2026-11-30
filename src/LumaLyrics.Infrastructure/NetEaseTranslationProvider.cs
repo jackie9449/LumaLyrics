@@ -129,20 +129,23 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         finally{gate.Release();}
     }
 
-    async Task<JsonDocument> GetAlbumDetailAsync(long albumId,CancellationToken token,Action<JsonElement>? readIncompleteAlbum=null)
+    async Task<JsonDocument> GetAlbumDetailAsync(long albumId,CancellationToken token,Action<JsonElement>? readIncompleteAlbum=null,
+        bool requireTrackPositions=false)
     {
         try
         {
             var detail=await GetAsync($"api/album/{albumId}",token);
             var root=detail.RootElement;
             if(!root.TryGetProperty("album",out var album) || album.ValueKind!=JsonValueKind.Object
-                || Integer(album,"size")<=0 || HasSongs(root) || HasSongs(album))return detail;
+                || Integer(album,"size")<=0)return detail;
+            var parent=AlbumSongsParent(root,album);
+            if(HasSongs(parent) && (!requireTrackPositions || HasAnyTrackPosition(parent)))return detail;
 
             using(detail)
             {
                 readIncompleteAlbum?.Invoke(album);
             }
-            log?.Warn("NetEase","Album detail returned no songs, falling back to api/v1/album/{id}.");
+            log?.Warn("NetEase","Album detail returned no songs or track positions, falling back to api/v1/album/{id}.");
         }
         catch(LyricsProviderException ex) when(ex.StatusCode==-462)
         {

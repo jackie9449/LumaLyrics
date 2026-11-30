@@ -144,6 +144,30 @@ public async Task VerifiedReleaseCanUseAnIdenticalAudioFile(string difference, b
 - [x] 使用同一来源的公开响应读取摘要、完整时长、格式、大小和码率。只有原发行核验已确认、仍缺有效动态原词且无明确纯音乐声明时发起补查。将目标录音证据与双方文件摘要随原词保存。
 - [x] 离线复查原发行、源记录 ID、音频文件和原词内容，保留旧记录兼容。策略升级至 17，包含相关单测、隔离 WPF 专项和真实来源复测。
 
+## 第五轮 · 同一发行的合作署名写法
+
+涉及网易云发行查询、`NetEaseReleaseEvidence` 和资料库回读。两个目录的曲目顺序及录音时长一致时，核对曲名末尾明确的嘉宾署名和专辑主发行艺人。
+
+- [x] 以六首合成曲目模拟 Apple 在专辑和曲名末尾附有 `feat.` 嘉宾、艺人栏用 `Vs.` 列多个创作者，而网易云用主发行艺人和实际演唱者署名的情形。先跑失败的正例，再验证错版、不同主发行艺人、改动邻近曲目时长及不同曲名。
+
+```csharp
+[InlineData("", true)]
+[InlineData("wrong-version", false)]
+[InlineData("different-album-artist", false)]
+[InlineData("different-recording-length", false)]
+public async Task DisplayCreditsRequireTheVerifiedRelease(string variant, bool accepted)
+{
+    var fixture = new Fixture(variant, creditedTitles: true);
+    using var provider = fixture.Provider();
+    var result = await provider.LookupAsync(fixture.Tracks[0], default);
+    Assert.Equal(accepted, AutomaticLyricsMatcher.Select(fixture.Tracks[0], result) is not null);
+}
+```
+
+- [x] 保留原始专辑查询。未命中时使用去掉末尾嘉宾署名的专辑名补查。候选需相同正式专辑名称、已知且相近的日期、主发行艺人相符和完整显式曲序。至少五首录音的完整时长差均不超过 150 毫秒。
+- [x] 旧版专辑接口整张缺失曲序时，自动查询带明确曲序的新版接口。测试部分编号互相矛盾及整张无编号两种情况。带明确嘉宾署名的发行可在 Apple 的其余地区目录核对同一发行 ID。
+- [x] 通过核验的曲目保留原始歌名、来源 ID 和独立发行证据。策略升至 18。验证旧绑定、合成闸门、本地 WPF 专项和手动查到的真实发行。真实来源只用于核验，程序自行选择并写入隔离副本。
+
 ## 后续迭代和验收
 
 1. 优先复查高频缺词专辑和已经手动找到原词的其他样本，包括译名、合唱署名和重发版。按每一类能证明的录音关系补一条正例和一条相邻的错误版本负例。
