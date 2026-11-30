@@ -430,11 +430,14 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
                 song.TryGetProperty("al",out album);
             double? duration=ReadDuration(song,"duration")??ReadDuration(song,"dt");
             int position=Integer(song,"position");
+            int disc=Integer(song,"disc");
+            int cd=Integer(song,"cd");
+            int discNumber=disc>0 && cd>0 && disc!=cd?0:Math.Max(disc,cd);
             var albumId=Id(album)??Id(parentAlbum);
             string albumName=Text(album,"name");
             if(albumName.Length==0)albumName=Text(parentAlbum,"name");
             var candidate=new LyricsCandidate(id,new(title,artist,albumName,duration),null,null,false){ProviderName="NetEase"};
-            candidates.Add(new(candidate,albumId,Integer(song,"disc"),position>0?position:Integer(song,"no"))
+            candidates.Add(new(candidate,albumId,discNumber,position>0?position:Integer(song,"no"))
                 {Credits=credits});
         }
         return candidates;

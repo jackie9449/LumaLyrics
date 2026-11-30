@@ -186,22 +186,31 @@ public sealed partial class NetEaseTranslationProvider
         =>other.Count==apple.Localized.Count && MatchRules.CatalogAlbumMatches(apple.Localized.Name,other.Name)
             && (MatchRules.ArtistCreditsCover(apple.Localized.Artist,other.Artist,0)
                 || MatchRules.ArtistCreditsCover(apple.Published.Artist,other.Artist,0))
-            && (apple.Localized.Released is not {} date || other.Released is not {} issued || Math.Abs(date.DayNumber-issued.DayNumber)<=7);
+            && (ReleaseDatesClose(apple.Localized,other) || other.Count>=3);
+
+    static bool ReleaseDatesClose(AppleCatalogAlbum apple,CatalogAlbum other)
+        =>apple.Released is not {} date || other.Released is not {} issued || Math.Abs(date.DayNumber-issued.DayNumber)<=7;
 
     static IReadOnlyList<CatalogSong> ConfirmAlbum(AppleLocalizedRelease apple,CatalogAlbum album,IReadOnlyList<CatalogSong> songs)
     {
         if(songs.Count!=album.Count || songs.Count!=apple.Localized.Count
             || songs.Select(s=>s.Candidate.Id).Distinct().Count()!=songs.Count)return [];
         var ordered=songs.OrderBy(s=>s.Disc).ThenBy(s=>s.Number).ToArray();
+        var appleSongs=apple.Localized.Songs;
+        bool exactPositions=ordered.Zip(appleSongs)
+            .All(pair=>pair.First.Disc==pair.Second.Disc && pair.First.Number==pair.Second.Number);
+        if(!exactPositions && !HasFlattenedPositions(ordered,appleSongs))return [];
+        int durationTolerance=exactPositions && ReleaseDatesClose(apple.Localized,album)?2000:1000;
+
         var verified=new List<CatalogSong>();
         for(int i=0;i<ordered.Length;i++)
         {
             var source=ordered[i];
-            var localized=apple.Localized.Songs[i];
+            var localized=appleSongs[i];
             var recording=source.Candidate.Track;
-            if(source.AlbumId!=album.Id || source.Disc!=localized.Disc || source.Number!=localized.Number
+            if(source.AlbumId!=album.Id
                 || string.IsNullOrWhiteSpace(recording.Artist) || !NetEaseReleaseEvidence.SameReleasedTrack(localized.Track,recording)
-                || !(recording.DurationMs>0 && Math.Abs(localized.Track.DurationMs!.Value-recording.DurationMs.Value)<=2000))return [];
+                || !(recording.DurationMs>0 && Math.Abs(localized.Track.DurationMs!.Value-recording.DurationMs.Value)<=durationTolerance))return [];
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,localized.Id,album.Id,source.Candidate.Id,
                 album.Count,apple.Published.Songs[i].Track,localized.Track,recording);
             // Edition comparison allows rounding and fades on neighbouring tracks.
@@ -210,6 +219,24 @@ public sealed partial class NetEaseTranslationProvider
                 verified.Add(source with{Candidate=source.Candidate with{CatalogMatch=match},ReleaseEvidence=proof});
         }
         return verified;
+    }
+
+    static bool HasFlattenedPositions(IReadOnlyList<CatalogSong> source,IReadOnlyList<AppleCatalogSong> apple)
+    {
+        if(apple[^1].Disc<=1)return false;
+        int disc=1, number=1;
+        for(int i=0;i<source.Count;i++)
+        {
+            var row=apple[i];
+            if (row.Disc==disc+1 && i>0)
+            {
+                disc++;
+                number=1;
+            }
+            if(row.Disc!=disc || row.Number!=number || source[i].Disc!=1 || source[i].Number!=i+1)return false;
+            number++;
+        }
+        return true;
     }
 
     static JsonElement AlbumSongsParent(JsonElement root,JsonElement album)

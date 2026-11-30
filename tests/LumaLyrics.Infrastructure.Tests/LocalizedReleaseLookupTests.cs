@@ -14,6 +14,9 @@ public sealed class LocalizedReleaseLookupTests
         new("星の約束","そら合唱団","夢の泉",203200)];
     static readonly Track[] Source=[Japanese[0] with{Artist="Aki",DurationMs=180440},
         Japanese[1] with{Artist="Aoi & Nene",DurationMs=203240}];
+    static readonly Track[] MultiPublished=[..Published,new("Nami No Hikari","Sora Choir","Yume No Izumi",190400)];
+    static readonly Track[] MultiJapanese=[..Japanese,new("波の光","そら合唱団","夢の泉",190400)];
+    static readonly Track[] MultiSource=[..Source,MultiJapanese[^1] with{Artist="Aki & Nene",DurationMs=190440}];
     const string Original="[00:04]静かな窓にひかりが差す\n[01:20]空を見上げて歩き出す\n[02:25]あたらしい風が吹く";
     const string Chinese="[00:04]光照进安静的窗\n[01:20]抬头望着天空启程\n[02:25]一阵新风吹来";
 
@@ -284,6 +287,34 @@ public sealed class LocalizedReleaseLookupTests
 
         Assert.Equal(new[]{$"/api/album/{SourceAlbumId}",$"/api/v1/album/{SourceAlbumId}"},
             fixture.NetEaseRequests.Where(path=>path.Contains("/album/",StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("positions", false)]
+    [InlineData("reference-duration", false)]
+    [InlineData("off-vocal", false)]
+    [InlineData("disc-conflict", false)]
+    [InlineData("disc-missing", false)]
+    public async Task FlattenedV1ReleaseNeedsAnExactNumberedSequence(string change, bool expected)
+    {
+        var fixture = new Fixture(change, primaryAlbumCode: -462, issueShift: 60, multiDisc: true);
+        using var provider = fixture.Provider();
+        var track = MultiPublished[^1];
+        var result = await provider.LookupAsync(track, default);
+        var choice = AutomaticLyricsMatcher.Select(track, result);
+        Assert.Equal(expected, choice is not null);
+        if (!expected)
+        {
+            Assert.DoesNotContain(fixture.NetEaseRequests, path => path.StartsWith("/api/song/lyric?", StringComparison.Ordinal));
+            return;
+        }
+
+        Assert.Equal(SourceSongId + 2, choice!.Candidate.Id);
+        Assert.Equal(MultiSource[^1], choice.Candidate.Track);
+        var cached = await provider.LookupAsync(Published[0], default);
+        Assert.Equal(SourceSongId, AutomaticLyricsMatcher.Select(Published[0], cached)?.Candidate.Id);
+        Assert.Single(fixture.NetEaseRequests, path => path == $"/api/v1/album/{SourceAlbumId}");
     }
 
     [Theory]
@@ -562,14 +593,14 @@ public sealed class LocalizedReleaseLookupTests
         Assert.False(LibraryPrefetcher.QualityOf(binding,track with{Title="Other fixture track"}));
     }
 
-    sealed class Fixture(string change="",string lyric=Original,bool keywordHit=true,int? primaryAlbumCode=null,int issueShift=0)
+    sealed class Fixture(string change="",string lyric=Original,bool keywordHit=true,int? primaryAlbumCode=null,int issueShift=0,bool multiDisc=false)
     {
         internal List<string> AppleRequests {get;}=[];
         internal List<string> NetEaseRequests {get;}=[];
         internal bool AppleUnavailable {get;set;}
         internal Func<Uri,HttpResponseMessage?>? AppleOverride {get;set;}
         internal Func<Uri,HttpResponseMessage?>? NetEaseOverride {get;set;}
-        int Count=>change=="single-different-artist"?1:2;
+        int Count=>multiDisc?MultiPublished.Length:change=="single-different-artist"?1:2;
 
         internal ResilientLyricsProvider Provider(HttpMessageHandler? apple=null,TimeSpan? appleSearchDelay=null,
             TimeSpan? netEaseReleaseSearchDelay=null,ILyricsProvider? primary=null)
@@ -594,7 +625,7 @@ public sealed class LocalizedReleaseLookupTests
             if(AppleOverride?.Invoke(uri) is {} overridden)return overridden;
             bool jp=uri.Query.Contains("country=jp",StringComparison.Ordinal);
             bool lookup=uri.AbsolutePath=="/lookup";
-            var tracks=jp?Japanese:Published;
+            var tracks=jp?(multiDisc?MultiJapanese:Japanese):(multiDisc?MultiPublished:Published);
             if(!jp && lookup && (change is "localized-us-lookup" or "localized-us-lookup-other-disc"))
                 tracks=Published.Select((track,i)=>track with{Album=Japanese[i].Album,Title=i==0?Japanese[i].Title:track.Title}).ToArray();
             if(jp && change=="over-limit-refined")
@@ -607,8 +638,8 @@ public sealed class LocalizedReleaseLookupTests
                 collectionName=track.Album,trackName=i==1 && change is "title-credit" or "missing-title-credit"
                     ?track.Title+" (with Nene)":jp && i==1 && change=="apple-version"?track.Title+" (Live)":track.Title,
                 artistName=track.Artist,trackTimeMillis=(long)track.DurationMs!+(jp && i==1 && change=="apple-duration"?1001:0),
-                discNumber=lookup && change=="localized-us-lookup-other-disc" || jp && i==1 && change=="apple-disc"?2:1,
-                trackNumber=jp && i==1 && change=="apple-number"?3:i+1
+                discNumber=multiDisc && i==2 || lookup && change=="localized-us-lookup-other-disc" || jp && i==1 && change=="apple-disc"?2:1,
+                trackNumber=multiDisc && i==2?1:jp && i==1 && change=="apple-number"?3:i+1
             }).ToArray();
             object[] results=lookup
                 ?[header,.. (jp && change=="apple-incomplete"?songs.Take(1):songs)]
@@ -638,10 +669,13 @@ public sealed class LocalizedReleaseLookupTests
             }
             if(primaryAlbumCode is not null && uri.AbsolutePath==$"/api/v1/album/{SourceAlbumId}")
             {
-                var songs=Source.Select((track,i)=>new
+                var songs=(multiDisc?MultiSource:Source).Select((track,i)=>new
                 {
-                    id=SourceSongId+i,name=track.Title,ar=track.Artist.Split(" & ").Select(name=>new{name}),
-                    al=new{id=SourceAlbumId,name=track.Album},dt=track.DurationMs,no=i+1,disc="01"
+                    id=SourceSongId+i,name=change=="off-vocal" && i==1?track.Title+" (Off Vocal)":track.Title,
+                    ar=track.Artist.Split(" & ").Select(name=>new{name}),al=new{id=SourceAlbumId,name=track.Album},
+                    dt=track.DurationMs+(change=="reference-duration" && i==1?1100:0),
+                    no=change=="positions" && i==2?2:i+1,cd=change=="disc-missing" && i==2?null:"01",
+                    disc=change=="disc-conflict" && i==2?"02":null
                 }).Reverse().ToArray();
                 return Json(new{code=200,album=Album(SourceAlbumId),songs});
             }
