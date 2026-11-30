@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LumaLyrics.Core;
 
@@ -7,12 +8,16 @@ namespace LumaLyrics.Infrastructure;
 public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long AppleSongId,long SourceAlbumId,long SourceSongId,
     int TrackCount,Track Published,Track Japanese,Track Source)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NetEaseTranslatedTitleEvidence? TranslatedTitle { get; init; }
+
     internal CatalogRecordingMatch? Confirm(LyricsCandidate candidate,long? albumId)
     {
         if(AppleReleaseId<=0 || AppleSongId<=0 || SourceAlbumId<=0 || SourceSongId<=0 || TrackCount<=0
             || SourceAlbumId!=albumId || candidate.Id!=SourceSongId || candidate.Track!=Source
             || !ValidNames(Published) || !ValidNames(Japanese) || !ValidNames(Source))return null;
-        if(!SameReleasedTrack(Japanese,Source)
+        bool namesMatch=TranslatedTitle is null?SameReleasedTrack(Japanese,Source):TranslatedTitle.Confirms(Japanese,Source,TrackCount);
+        if(!namesMatch
             || !MatchRules.SameRecordingVersion(Published,Japanese)
             || !CatalogRecordingMatch.PlausibleDuration(Published.DurationMs,Japanese.DurationMs)
             || !CatalogRecordingMatch.PlausibleDuration(Japanese.DurationMs,Source.DurationMs)
@@ -203,20 +208,35 @@ public sealed partial class NetEaseTranslationProvider
         bool closeDates=ReleaseDatesClose(apple.Localized,album);
         int durationTolerance=exactPositions && closeDates?2000:1000;
         var durationDifferences=new double[ordered.Length];
+        var translatedTitles=new bool[ordered.Length];
 
         for(int i=0;i<ordered.Length;i++)
         {
             var source=ordered[i];
             var localized=appleSongs[i];
             var recording=source.Candidate.Track;
-            if(source.AlbumId!=album.Id
-                || string.IsNullOrWhiteSpace(recording.Artist) || !NetEaseReleaseEvidence.SameReleasedTrack(localized.Track,recording)
+            if(source.AlbumId!=album.Id || string.IsNullOrWhiteSpace(recording.Artist)
                 || recording.DurationMs is not >0 || !double.IsFinite(recording.DurationMs.Value))return [];
+            if(!NetEaseReleaseEvidence.SameReleasedTrack(localized.Track,recording))
+            {
+                if(!exactPositions || !NetEaseTranslatedTitleEvidence.CanCompare(localized.Track,recording))return [];
+                translatedTitles[i]=true;
+            }
             durationDifferences[i]=Math.Abs(localized.Track.DurationMs!.Value-recording.DurationMs.Value);
         }
 
+        NetEaseAlbumTrackTiming[]? translatedTimings=null;
         bool[]? confirmedSections=null;
-        if(durationDifferences.Any(difference=>difference>durationTolerance))
+        if(translatedTitles.Contains(true))
+        {
+            if(!CatalogRecordingMatch.SameName(apple.Localized.Name,album.Name)
+                || !(CatalogRecordingMatch.SameName(apple.Localized.Artist,album.Artist)
+                    || CatalogRecordingMatch.SameName(apple.Published.Artist,album.Artist)))return [];
+            translatedTimings=appleSongs.Zip(ordered,(a,b)=>new NetEaseAlbumTrackTiming(
+                a.Disc,a.Number,a.Track.DurationMs!.Value,b.Candidate.Track.DurationMs!.Value)).ToArray();
+            if(!NetEaseTranslatedTitleEvidence.HasMatchingTimings(translatedTimings))return [];
+        }
+        else if(durationDifferences.Any(difference=>difference>durationTolerance))
         {
             if(!exactPositions || !closeDates || apple.Localized.Released is null || album.Released is null
                 || !CatalogRecordingMatch.SameName(apple.Localized.Name,album.Name))return [];
@@ -230,7 +250,8 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var localized=appleSongs[i];
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,localized.Id,album.Id,source.Candidate.Id,
-                album.Count,apple.Published.Songs[i].Track,localized.Track,source.Candidate.Track);
+                album.Count,apple.Published.Songs[i].Track,localized.Track,source.Candidate.Track)
+                {TranslatedTitle=translatedTitles[i]?new(i,translatedTimings!):null};
             // Edition comparison allows rounding and fades on neighbouring tracks.
             // A track can only be used when its own stricter duration and credit checks pass.
             if(proof.Confirm(source.Candidate,source.AlbumId) is {} match)
