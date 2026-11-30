@@ -13,8 +13,8 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     [GeneratedRegex(@"(?:\(\s*" + FeaturedArtist + @"\)|\[\s*" + FeaturedArtist + @"\])\s*\z", CreditOptions)]
     private static partial Regex FeaturedSuffix();
 
-    [GeneratedRegex(@"\s+vs\.?\s+", CreditOptions)]
-    private static partial Regex VersusCredit();
+    [GeneratedRegex(@"\s+vs\.?\s+|\s*[×✕]\s*", CreditOptions)]
+    private static partial Regex CollaborationCreditSeparator();
 
     internal static string WithoutFeaturing(string name)
     {
@@ -41,7 +41,7 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     {
         if (CatalogRecordingMatch.SameName(appleArtist, sourceArtist)) return true;
         if (string.IsNullOrWhiteSpace(appleArtist)) return false;
-        var credits = VersusCredit().Split(appleArtist, 3);
+        var credits = CollaborationCreditSeparator().Split(appleArtist, 3);
         return credits.Length == 2 && !string.IsNullOrWhiteSpace(credits[1])
             && CatalogRecordingMatch.SameName(credits[0], sourceArtist);
     }

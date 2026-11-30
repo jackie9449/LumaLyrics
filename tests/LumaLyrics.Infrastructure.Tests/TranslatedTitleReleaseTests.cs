@@ -49,6 +49,7 @@ public sealed class TranslatedTitleReleaseTests
 
     [Theory]
     [InlineData("", true)]
+    [InlineData("multiplication-credit", true)]
     [InlineData("legacy-no-positions", true)]
     [InlineData("legacy-conflicting-positions", false)]
     [InlineData("conflicting-guest-credit", false)]
@@ -76,7 +77,7 @@ public sealed class TranslatedTitleReleaseTests
         Assert.NotNull(chosen);
         Assert.Equal(NetEaseSong, chosen.Id);
         Assert.Equal(variant == "legacy-no-positions", fixture.UsedNumberedAlbumEndpoint);
-        Assert.Contains("(feat.", track.Title, StringComparison.Ordinal);
+        if (variant != "multiplication-credit") Assert.Contains("(feat.", track.Title, StringComparison.Ordinal);
         Assert.Equal("Fixture Title 0", chosen.Track.Title);
         var binding = new LyricsBinding("fixture-binding", "fixture-track", chosen.Content, chosen.SourceLabel,
             false, 0, false, ProviderJson: chosen.RawJson);
@@ -91,8 +92,9 @@ public sealed class TranslatedTitleReleaseTests
     sealed class Fixture(string variant, bool creditedTitles = false)
     {
         public Track[] Tracks { get; } = Enumerable.Range(0, 6).Select(i =>
-            new Track($"Fixture Title {i}" + (creditedTitles ? i == 4 ? " (feat. Fixture Singer (Choir))" : " (feat. Fixture Singer)" : ""), Artist,
-                creditedTitles ? Album + " (feat. Fixture Singer)" : Album,
+            new Track($"Fixture Title {i}" + (creditedTitles && variant != "multiplication-credit"
+                ? i == 4 ? " (feat. Fixture Singer (Choir))" : " (feat. Fixture Singer)" : ""), Artist,
+                creditedTitles && variant != "multiplication-credit" ? Album + " (feat. Fixture Singer)" : Album,
                 178000 + (variant == "ambiguous-duration" && i == 2 ? 0 : i) * 6000)).ToArray();
         public List<long> LyricRequests { get; } = [];
         public bool UsedNumberedAlbumEndpoint { get; private set; }
@@ -102,10 +104,11 @@ public sealed class TranslatedTitleReleaseTests
 
         object Apple(Uri uri)
         {
-            if (creditedTitles && uri.Query.Contains("country=jp", StringComparison.Ordinal))
+            if (creditedTitles && variant != "multiplication-credit" && uri.Query.Contains("country=jp", StringComparison.Ordinal))
                 return new { results = Array.Empty<object>() };
             var header = new { wrapperType = "collection", collectionId = AppleAlbum, artistId = 920001,
-                collectionName = Tracks[0].Album, artistName = creditedTitles ? Artist + " Vs. Fixture Guests" : Artist,
+                collectionName = Tracks[0].Album, artistName = !creditedTitles ? Artist
+                    : variant == "multiplication-credit" ? Artist + "×Fixture Guests" : Artist + " Vs. Fixture Guests",
                 trackCount = Tracks.Length, releaseDate = "2020-01-01" };
             var songs = Tracks.Select((t, i) => (object)new
             {
