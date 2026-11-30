@@ -160,6 +160,9 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     internal static string AlbumSearchName(string album)=>ReleaseSuffix().Replace(album,"");
 
+    internal static bool HasExtendedPlaySuffix(string album)
+        =>ReleaseSuffix().Match(album).Value.TrimEnd().EndsWith("EP",StringComparison.OrdinalIgnoreCase);
+
     sealed record AlbumAnchor(long AlbumId, AppleCatalogSong? Published=null, AppleCatalogSong? Localized=null)
     {
         public AppleCatalogSong? Song => Published ?? Localized;

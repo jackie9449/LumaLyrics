@@ -14,6 +14,8 @@ public sealed class TranslatedTitleReleaseTests
     [Theory]
     [InlineData("", 0, true)]
     [InlineData("", 5, false)]
+    [InlineData("ep-catalog-suffix", 0, true)]
+    [InlineData("conflicting-release-kinds", 0, false)]
     [InlineData("ambiguous-duration", 0, false)]
     [InlineData("second-edit", 0, false)]
     [InlineData("reordered", 0, false)]
@@ -94,7 +96,8 @@ public sealed class TranslatedTitleReleaseTests
         public Track[] Tracks { get; } = Enumerable.Range(0, 6).Select(i =>
             new Track($"Fixture Title {i}" + (creditedTitles && variant != "multiplication-credit"
                 ? i == 4 ? " (feat. Fixture Singer (Choir))" : " (feat. Fixture Singer)" : ""), Artist,
-                creditedTitles && variant != "multiplication-credit" ? Album + " (feat. Fixture Singer)" : Album,
+                creditedTitles && variant != "multiplication-credit" ? Album + " (feat. Fixture Singer)"
+                    : variant is "ep-catalog-suffix" or "conflicting-release-kinds" ? Album + " - EP" : Album,
                 178000 + (variant == "ambiguous-duration" && i == 2 ? 0 : i) * 6000)).ToArray();
         public List<long> LyricRequests { get; } = [];
         public bool UsedNumberedAlbumEndpoint { get; private set; }
@@ -104,7 +107,8 @@ public sealed class TranslatedTitleReleaseTests
 
         object Apple(Uri uri)
         {
-            if (creditedTitles && variant != "multiplication-credit" && uri.Query.Contains("country=jp", StringComparison.Ordinal))
+            bool japanese = uri.Query.Contains("country=jp", StringComparison.Ordinal);
+            if (creditedTitles && variant != "multiplication-credit" && japanese)
                 return new { results = Array.Empty<object>() };
             var header = new { wrapperType = "collection", collectionId = AppleAlbum, artistId = 920001,
                 collectionName = Tracks[0].Album, artistName = !creditedTitles ? Artist
@@ -113,7 +117,8 @@ public sealed class TranslatedTitleReleaseTests
             var songs = Tracks.Select((t, i) => (object)new
             {
                 kind = "song", trackId = AppleSong + i, collectionId = AppleAlbum,
-                trackName = t.Title, artistName = t.Artist, collectionName = t.Album,
+                trackName = japanese && variant is "ep-catalog-suffix" or "conflicting-release-kinds" ? $"仮題{i}" : t.Title,
+                artistName = t.Artist, collectionName = t.Album,
                 trackTimeMillis = (long)t.DurationMs!.Value, discNumber = 1, trackNumber = i + 1
             }).ToArray();
             object[] results = uri.AbsolutePath == "/lookup" ? [header, .. songs] : songs;
@@ -130,6 +135,7 @@ public sealed class TranslatedTitleReleaseTests
             }
             bool numberedEndpoint = uri.AbsolutePath == $"/api/v1/album/{NetEaseAlbum}";
             UsedNumberedAlbumEndpoint |= numberedEndpoint;
+            string sourceAlbum = variant == "conflicting-release-kinds" ? Album + " - Single" : Album;
             var songs = Tracks.Select((t, i) => (object)new
             {
                 id = NetEaseSong + i,
@@ -138,11 +144,12 @@ public sealed class TranslatedTitleReleaseTests
                 artists = new[] { new { name = creditedTitles ? "合成ボーカル" : Artist } },
                 duration = t.DurationMs + (variant == "different-recording-length" && i == 1 ? 175
                     : !creditedTitles && (i == 5 || variant == "second-edit" && i == 1) ? 4800 : 45),
-                album = new { id = NetEaseAlbum, name = Album },
-                disc = "1", position = variant == "legacy-no-positions" && !numberedEndpoint ? 0
+                album = new { id = NetEaseAlbum, name = sourceAlbum },
+                disc = "1", position = variant == "ep-catalog-suffix" && !numberedEndpoint ? 1
+                    : variant == "legacy-no-positions" && !numberedEndpoint ? 0
                     : (variant == "reordered" || variant == "legacy-conflicting-positions" && !numberedEndpoint) && i < 2 ? 2 - i : i + 1
             }).ToArray();
-            var album = new { id = NetEaseAlbum, name = Album, size = Tracks.Length,
+            var album = new { id = NetEaseAlbum, name = sourceAlbum, size = Tracks.Length,
                 publishTime = variant == "unknown-release-date" ? 0L : creditedTitles ? 1577923200000L : 1579046400000L,
                 artist = new { name = variant == "different-album-artist" ? "Other Fixture Artist" : Artist }, songs };
             if (uri.AbsolutePath == $"/api/album/{NetEaseAlbum}" || numberedEndpoint) return new { code = 200, album };
@@ -152,6 +159,8 @@ public sealed class TranslatedTitleReleaseTests
                     return new { code = 200, result = new { albumCount = 0, albums = Array.Empty<object>() } };
                 return new { code = 200, result = new { albumCount = 1, albums = new[] { album } } };
             }
+            if (variant is "ep-catalog-suffix" or "conflicting-release-kinds")
+                return new { code = 200, result = new { songs = Array.Empty<object>() } };
             return new { code = 200, result = new { songs } };
         }
 

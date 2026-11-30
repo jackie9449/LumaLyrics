@@ -11,7 +11,7 @@ public sealed partial record NetEaseTranslatedTitleEvidence(int TrackIndex, NetE
 
     internal static bool CanCompare(Track apple, Track source)
     {
-        if (!CatalogRecordingMatch.SameName(apple.Album, source.Album)
+        if (!MatchRules.CatalogAlbumMatches(apple.Album, source.Album)
             || !MatchRules.SameRecordingVersion(apple, source)
             || VersionLabel().IsMatch(apple.Title) || VersionLabel().IsMatch(source.Title))
             return false;
@@ -22,8 +22,13 @@ public sealed partial record NetEaseTranslatedTitleEvidence(int TrackIndex, NetE
 
     static bool HasNativeTitle(string value) => AppleReleaseCatalog.HasHan(value) || AppleReleaseCatalog.HasJapaneseKana(value);
 
-    internal bool Confirms(Track apple, Track source, int trackCount)
-        => CanCompare(apple, source) && NetEaseAlbumTrackTiming.ConfirmsPosition(
+    internal static bool CanCompare(Track localized, Track source, Track? publishedAlias)
+        => CanCompare(localized, source) || publishedAlias is { } alias && alias.DurationMs == localized.DurationMs
+            && !VersionLabel().IsMatch(localized.Title) && MatchRules.SameRecordingVersion(localized, source)
+            && CanCompare(alias, source);
+
+    internal bool Confirms(Track apple, Track source, int trackCount, Track? publishedAlias)
+        => CanCompare(apple, source, publishedAlias) && NetEaseAlbumTrackTiming.ConfirmsPosition(
             Positions, trackCount, TrackIndex, apple, source, allowedOutliers: 1);
 }
 
