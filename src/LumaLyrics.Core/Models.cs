@@ -46,6 +46,7 @@ public sealed record CatalogRecordingMatch(string ProviderName,long Id,Track Sou
     }
     public bool Confirms(Track track,LyricsCandidate candidate)
         =>candidate.ProviderName==ProviderName && candidate.Id==Id && candidate.Track==SourceTrack
+            && !MatchRules.HasConflictingLiveAnnotations(track,SourceTrack)
             && MatchesLocal(track,PublishedTrack,LocalizedTrack)
             && (ProviderName=="LRCLIB"?ConfirmsLocalizedSource():PlausibleDuration(track.DurationMs,SourceTrack.DurationMs));
 

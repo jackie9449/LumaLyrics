@@ -16,7 +16,7 @@ public static partial class MatchRules
     const string OutsideCreditNote = @"(?![^()\[\]]*[)\]])";
     internal const string BackingTrackLabel = @"off[\s-]*vocal|karaoke";
     const string AdditionalRecordingLabel = BackingTrackLabel + @"|radio[\s-]+edit|extended|demo|unplugged";
-    const string BracketedLiveLabel = @"live(?:\s+at\s+[^()\[\]]+)?|ライヴ|ライブ";
+    const string BracketedLiveLabel = @"live(?:\s+at\s+(?<venue>[^()（）\[\]［］]+))?|ライヴ|ライブ";
     const string BenignVersionLabel = @"(?:album|film|single|soundtrack|original|studio|cast)\s+version";
     const string BenignEditionLabel = BenignVersionLabel + @"|main\s+title";
 
@@ -38,8 +38,10 @@ public static partial class MatchRules
     private static partial Regex AlbumEditionSuffix();
     [GeneratedRegex(@"(?:\(\s*" + TitleRemasterLabel + @"\s*\)|\[\s*" + TitleRemasterLabel + @"\s*\]|\s+[-–—]\s*" + TitleRemasterLabel + @")\s*\z", LabelOptions)]
     private static partial Regex TitleRemasterSuffix();
-    [GeneratedRegex(@"(?:\(\s*(?:" + BracketedLiveLabel + @")\s*\)|\[\s*(?:" + BracketedLiveLabel + @")\s*\]|\s+[-–—]\s*live)\s*\z", LabelOptions)]
+    [GeneratedRegex(@"(?:[(（]\s*(?:" + BracketedLiveLabel + @")\s*[)）]|[\[［]\s*(?:" + BracketedLiveLabel + @")\s*[\]］]|\s+[-–—]\s*live)\s*\z", LabelOptions)]
     private static partial Regex LiveTitleSuffix();
+    [GeneratedRegex(@"(?:\s*[,，/]\s*|\s+)(?<year>(?:19|20)[0-9]{2})\s*\z")]
+    private static partial Regex LiveVenueYear();
     [GeneratedRegex(@"(?:\(\s*(?:" + BenignEditionLabel + @")\s*\)|\[\s*(?:" + BenignEditionLabel + @")\s*\]|\s+[-–—]\s*" + BenignVersionLabel + @")\s*\z", LabelOptions)]
     private static partial Regex BenignEditionTitleSuffix();
     [GeneratedRegex(@"^(?<title>.+?)\s*\(\s*(?:extrait\s+de|from)\s+(?<album>(?:[^()]|\([^()]*\))+)\)\s*\z", LabelOptions)]
@@ -177,7 +179,25 @@ public static partial class MatchRules
     static string RecordingVersions(Track track) => Versions(track.Title + " " + track.Album);
 
     public static bool SameRecordingVersion(Track left, Track right)
-        => RecordingVersions(left) == RecordingVersions(right);
+        => RecordingVersions(left) == RecordingVersions(right) && !HasConflictingLiveAnnotations(left, right);
+
+    internal static bool HasConflictingLiveAnnotations(Track left, Track right)
+        => ConflictingLiveVenues(left.Title, right.Title) || ConflictingLiveVenues(left.Album, right.Album);
+
+    static bool ConflictingLiveVenues(string left, string right)
+    {
+        if (left == right) return false;
+        var first = LiveTitleSuffix().Match(left).Groups["venue"];
+        var second = LiveTitleSuffix().Match(right).Groups["venue"];
+        if (!first.Success || !second.Success) return false;
+
+        var firstYear = LiveVenueYear().Match(first.Value);
+        var secondYear = LiveVenueYear().Match(second.Value);
+        string firstVenue = Normalize(firstYear.Success ? first.Value[..firstYear.Index] : first.Value);
+        string secondVenue = Normalize(secondYear.Success ? second.Value[..secondYear.Index] : second.Value);
+        return firstVenue.Length > 0 && secondVenue.Length > 0 && (firstVenue != secondVenue
+            || firstYear.Success && secondYear.Success && firstYear.Groups["year"].Value != secondYear.Groups["year"].Value);
+    }
 
     public static (string Native, string Latin)? SplitBilingualTitle(string title, bool allowWhitespace = false)
     {
@@ -279,12 +299,13 @@ public static partial class MatchRules
     }
     public static ScoredCandidate Score(Track track, LyricsCandidate c)
     {
+        Track source = c.Track;
+        if (HasConflictingLiveAnnotations(track, source)) return new(c, 0, false, "录音版本不同");
         if(c.CatalogMatch?.Confirms(track,c)==true)
         {
             double seconds=Math.Abs(track.DurationMs!.Value-c.Track.DurationMs!.Value)/1000;
             return new(c,1,true,$"发行曲目已核对 · 时长差 {seconds:0.0} 秒");
         }
-        Track source = c.Track;
         var titleMatch = CompareNames(track.Title, source.Title);
         bool directTitleExact = titleMatch == NameMatch.Exact;
         var albumMatch = CompareAlbums(track.Album, source.Album);

@@ -46,6 +46,34 @@ public sealed class MatchRulesBatchThreeTests
     }
 
     [Theory]
+    [InlineData(" (Live at Other Hall, 2011)", false)]
+    [InlineData(" [Live at Fixture Hall / 2013]", false)]
+    [InlineData(" ［Live at Fixture Hall，2011］", true)]
+    [InlineData(" [Live at Fixture Hall]", true)]
+    [InlineData(" (Live)", true)]
+    public void ExplicitLiveVenueOrYearMustAgree(string suffix, bool sameRecording)
+    {
+        var local = Live with { Title = Title + " (Live at Fixture Hall, 2011)" };
+        var source = Live with { Title = Title + suffix };
+        Assert.Equal(sameRecording, MatchRules.SameRecordingVersion(local, source));
+        Assert.Equal(sameRecording, MatchRules.Score(local, Candidate(source)).Eligible);
+        Assert.Equal(sameRecording, MatchRules.Score(source, Candidate(local)).Eligible);
+        var proof = new CatalogRecordingMatch("NetEase", 1, source, local, local);
+        var catalog = Candidate(source) with { ProviderName = "NetEase", CatalogMatch = proof };
+        Assert.Equal(sameRecording, proof.Confirms(local, catalog));
+        Assert.Equal(sameRecording, MatchRules.Score(local, catalog).Eligible);
+    }
+
+    [Fact]
+    public void LiveAlbumsWithDifferentExplicitVenuesDoNotMatchInEitherDirection()
+    {
+        var first = Studio with { Album = Album + " (Live at Fixture Hall)" };
+        var second = Studio with { Album = Album + " (Live at Other Hall)" };
+        Assert.False(MatchRules.Score(first, Candidate(second)).Eligible);
+        Assert.False(MatchRules.Score(second, Candidate(first)).Eligible);
+    }
+
+    [Theory]
     [InlineData(" (Album Version)")]
     [InlineData("[Film Version]")]
     [InlineData(" - Single Version")]
