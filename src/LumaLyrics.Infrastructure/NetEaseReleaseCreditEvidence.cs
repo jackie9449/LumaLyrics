@@ -13,6 +13,9 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     [GeneratedRegex(@"(?:\(\s*" + FeaturedArtist + @"\)|\[\s*" + FeaturedArtist + @"\])\s*\z", CreditOptions)]
     private static partial Regex FeaturedSuffix();
 
+    [GeneratedRegex(@"\(\s*with\s+(?<artist>[^()\[\]]+)\)\s*\z", CreditOptions)]
+    private static partial Regex WithCreditSuffix();
+
     [GeneratedRegex(@"\s+vs\.?\s+|\s*[×✕]\s*", CreditOptions)]
     private static partial Regex CollaborationCreditSeparator();
 
@@ -27,8 +30,24 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
         DateOnly? appleReleased, DateOnly? sourceReleased)
         => appleReleased is { } appleDate && sourceReleased is { } sourceDate
             && Math.Abs(appleDate.DayNumber - sourceDate.DayNumber) <= 7
-            && SameNameIgnoringUnlistedGuest(appleAlbum, sourceAlbum)
+            && (SameNameIgnoringUnlistedGuest(appleAlbum, sourceAlbum)
+                || MatchesAlbumWithoutWithCredit(appleAlbum, sourceAlbum, out _))
             && SharesPrimaryArtist(appleArtist, sourceArtist);
+
+    internal static string WithoutWithCredit(string name, out string artist)
+    {
+        string normalized = name.Normalize(NormalizationForm.FormKC);
+        var suffix = WithCreditSuffix().Match(normalized);
+        artist = suffix.Success && suffix.Index > 0 ? suffix.Groups["artist"].Value.Trim() : "";
+        return artist.Length > 0 ? normalized[..suffix.Index].TrimEnd() : name;
+    }
+
+    static bool MatchesAlbumWithoutWithCredit(string appleAlbum, string sourceAlbum, out string guest)
+    {
+        string name = AppleReleaseCatalog.AlbumSearchName(appleAlbum);
+        string withoutCredit = WithoutWithCredit(name, out guest);
+        return guest.Length > 0 && MatchRules.CatalogAlbumMatches(withoutCredit + appleAlbum[name.Length..], sourceAlbum);
+    }
 
     static bool SameNameIgnoringUnlistedGuest(string apple, string source)
     {
@@ -47,8 +66,16 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     }
 
     internal static bool HasCompatibleTitle(Track apple, Track source)
-        => MatchRules.SameRecordingVersion(apple, source)
-            && SameNameIgnoringUnlistedGuest(apple.Title, source.Title);
+    {
+        if (!MatchRules.SameRecordingVersion(apple, source)
+            || (MatchesAlbumWithoutWithCredit(apple.Album, source.Album, out string albumGuest)
+                && !CatalogRecordingMatch.SameName(albumGuest, source.Artist))) return false;
+
+        if (SameNameIgnoringUnlistedGuest(apple.Title, source.Title)) return true;
+        string title = WithoutWithCredit(apple.Title, out string guest);
+        return guest.Length > 0 && CatalogRecordingMatch.SameName(guest, source.Artist)
+            && CatalogRecordingMatch.SameName(title, source.Title);
+    }
 
     internal bool Confirms(Track apple, Track source, int trackCount)
         => HasCompatibleAlbum(apple.Album, source.Album, AppleAlbumArtist, SourceAlbumArtist, AppleReleased, SourceReleased)

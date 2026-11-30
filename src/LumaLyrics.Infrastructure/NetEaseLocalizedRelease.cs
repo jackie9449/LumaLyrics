@@ -83,7 +83,8 @@ public sealed partial class NetEaseTranslationProvider
     sealed record CatalogAlbum(long Id,string Name,string Artist,int Count,DateOnly? Released);
     readonly record struct ReleaseLookup(CatalogSong? Song,bool Unavailable,AppleLocalizedRelease? VerifiedRelease=null);
 
-    async Task<ReleaseLookup> FindLocalizedSongAsync(Track track,IReadOnlyList<CatalogSong> hints,CancellationToken token,bool checkNetEase=true)
+    async Task<ReleaseLookup> FindLocalizedSongAsync(Track track,IReadOnlyList<CatalogSong> hints,CancellationToken token,
+        bool requireMemberAlbumName=false)
     {
         if(appleCatalog is null || !MayNeedLocalizedRelease(track,hints,out bool preferChinese))return default;
         long started=Environment.TickCount64;
@@ -97,7 +98,7 @@ public sealed partial class NetEaseTranslationProvider
                 try{apple=await appleCatalog.FindAsync(track,token,preferChinese);}
                 catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
                 if(apple is null)return default;
-                if(!checkNetEase)return new(null,false,apple);
+                if(requireMemberAlbumName && UniformLocalAlbumName(apple.Localized) is null)return new(null,false,apple);
 
                 // Reuse evidence for the verified Apple edition. A track absent from the
                 // cached Apple album can still resolve through the normal catalog search.
@@ -148,7 +149,15 @@ public sealed partial class NetEaseTranslationProvider
             && !new[]{hint.Title,hint.Artist,hint.Album}.Any(AppleReleaseCatalog.HasJapaneseKana));
         return preferChinese || fields.Any(HasLocalizedCue) || NetEaseReleaseCreditEvidence.WithoutFeaturing(track.Album)!=track.Album
             || plausible.Any(hint=>HasNativeText(hint.Title) || HasNativeText(hint.Artist) || HasNativeText(hint.Album))
-            || fields.Count(value=>JapaneseKana.SearchKatakana(value) is not null)>=2;
+            || fields.Count(value=>JapaneseKana.SearchKatakana(value) is not null)>=2 || HasSharedWithCredit(track);
+    }
+
+    static bool HasSharedWithCredit(Track track)
+    {
+        NetEaseReleaseCreditEvidence.WithoutWithCredit(AppleReleaseCatalog.AlbumSearchName(track.Album),out string albumGuest);
+        if(albumGuest.Length==0)return false;
+        NetEaseReleaseCreditEvidence.WithoutWithCredit(track.Title,out string titleGuest);
+        return CatalogRecordingMatch.SameName(albumGuest,titleGuest);
     }
 
     static bool HasNativeText(string value)=>AppleReleaseCatalog.HasHan(value) || AppleReleaseCatalog.HasJapaneseKana(value);
@@ -168,13 +177,28 @@ public sealed partial class NetEaseTranslationProvider
     {
         var localized=apple.Localized;
         string queryAlbum=AppleReleaseCatalog.AlbumSearchName(localized.Name);
-        var choices=await SearchReleasesAsync(apple,queryAlbum,token,allowOverLimit:false);
-        if(choices is null or {Length:0})
-            choices=await SearchReleasesAsync(apple,queryAlbum+" "+localized.Artist,token,allowOverLimit:true);
+        var choices=await SearchReleaseNameAsync(apple,queryAlbum,token);
         string baseAlbum=NetEaseReleaseCreditEvidence.WithoutFeaturing(queryAlbum);
         if((choices is null or {Length:0}) && baseAlbum!=queryAlbum)
             choices=await SearchReleasesAsync(apple,baseAlbum,token,allowOverLimit:false);
-        if(choices is null || choices.Length is 0 or >3)return [];
+        var verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+        if(verified is null or {Count:>0} || UniformLocalAlbumName(localized) is not {} memberAlbum)return verified??[];
+
+        // The album header can be romanized even when every member gives the same local name.
+        apple=apple with {Localized=localized with {Name=memberAlbum}};
+        string memberQuery=AppleReleaseCatalog.AlbumSearchName(memberAlbum);
+        memberQuery=NetEaseReleaseCreditEvidence.WithoutWithCredit(memberQuery,out _);
+        choices=await SearchReleaseNameAsync(apple,memberQuery,token);
+        return await ConfirmReleaseChoicesAsync(apple,choices,token)??[];
+    }
+
+    // Null represents an ambiguous result. It cannot be rescued by trying another spelling.
+    async Task<IReadOnlyList<CatalogSong>?> ConfirmReleaseChoicesAsync(AppleLocalizedRelease apple,CatalogAlbum[]? choices,
+        CancellationToken token)
+    {
+        if(choices is null or {Length:0})return [];
+        if(choices.Length>3)return null;
+        int trackCount=apple.Localized.Count;
         IReadOnlyList<CatalogSong> verified=[];
         foreach(var choice in choices)
         {
@@ -182,15 +206,29 @@ public sealed partial class NetEaseTranslationProvider
             if(!detail.RootElement.TryGetProperty("album",out var node) || ReadAlbum(node) is not {} album
                 || album.Id!=choice.Id || !SameRelease(apple,album))continue;
             var parent=AlbumSongsParent(detail.RootElement,node);
-            if(!parent.TryGetProperty("songs",out var rows) || rows.ValueKind!=JsonValueKind.Array || rows.GetArrayLength()!=localized.Count)
+            if(!parent.TryGetProperty("songs",out var rows) || rows.ValueKind!=JsonValueKind.Array || rows.GetArrayLength()!=trackCount)
                 continue;
-            var songs=ParseSongs(parent,localized.Count);
+            var songs=ParseSongs(parent,trackCount);
             var matches=ConfirmAlbum(apple,album,songs);
             if(matches.Count==0)continue;
-            if(verified.Count>0)return [];
+            if(verified.Count>0)return null;
             verified=matches;
         }
         return verified;
+    }
+
+    static string? UniformLocalAlbumName(AppleCatalogAlbum album)
+    {
+        if(album.Songs.Count<2 || HasNativeText(album.Name))return null;
+        string name=album.Songs[0].Track.Album;
+        return HasNativeText(name) && album.Songs.All(song=>CatalogRecordingMatch.SameName(song.Track.Album,name))?name:null;
+    }
+
+    async Task<CatalogAlbum[]?> SearchReleaseNameAsync(AppleLocalizedRelease apple,string name,CancellationToken token)
+    {
+        var choices=await SearchReleasesAsync(apple,name,token,allowOverLimit:false);
+        return choices is null or {Length:0}
+            ?await SearchReleasesAsync(apple,name+" "+apple.Localized.Artist,token,allowOverLimit:true):choices;
     }
 
     async Task<CatalogAlbum[]?> SearchReleasesAsync(AppleLocalizedRelease apple,string term,CancellationToken token,bool allowOverLimit)
