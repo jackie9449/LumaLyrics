@@ -200,9 +200,10 @@ public sealed partial class NetEaseTranslationProvider
         bool exactPositions=ordered.Zip(appleSongs)
             .All(pair=>pair.First.Disc==pair.Second.Disc && pair.First.Number==pair.Second.Number);
         if(!exactPositions && !HasFlattenedPositions(ordered,appleSongs))return [];
-        int durationTolerance=exactPositions && ReleaseDatesClose(apple.Localized,album)?2000:1000;
+        bool closeDates=ReleaseDatesClose(apple.Localized,album);
+        int durationTolerance=exactPositions && closeDates?2000:1000;
+        var durationDifferences=new double[ordered.Length];
 
-        var verified=new List<CatalogSong>();
         for(int i=0;i<ordered.Length;i++)
         {
             var source=ordered[i];
@@ -210,15 +211,46 @@ public sealed partial class NetEaseTranslationProvider
             var recording=source.Candidate.Track;
             if(source.AlbumId!=album.Id
                 || string.IsNullOrWhiteSpace(recording.Artist) || !NetEaseReleaseEvidence.SameReleasedTrack(localized.Track,recording)
-                || !(recording.DurationMs>0 && Math.Abs(localized.Track.DurationMs!.Value-recording.DurationMs.Value)<=durationTolerance))return [];
+                || recording.DurationMs is not >0 || !double.IsFinite(recording.DurationMs.Value))return [];
+            durationDifferences[i]=Math.Abs(localized.Track.DurationMs!.Value-recording.DurationMs.Value);
+        }
+
+        bool[]? confirmedSections=null;
+        if(durationDifferences.Any(difference=>difference>durationTolerance))
+        {
+            if(!exactPositions || !closeDates || apple.Localized.Released is null || album.Released is null
+                || !CatalogRecordingMatch.SameName(apple.Localized.Name,album.Name))return [];
+            confirmedSections=ConfirmDurationSections(durationDifferences);
+        }
+
+        var verified=new List<CatalogSong>();
+        for(int i=0;i<ordered.Length;i++)
+        {
+            if(confirmedSections is not null && !confirmedSections[i])continue;
+            var source=ordered[i];
+            var localized=appleSongs[i];
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,localized.Id,album.Id,source.Candidate.Id,
-                album.Count,apple.Published.Songs[i].Track,localized.Track,recording);
+                album.Count,apple.Published.Songs[i].Track,localized.Track,source.Candidate.Track);
             // Edition comparison allows rounding and fades on neighbouring tracks.
             // A track can only be used when its own stricter duration and credit checks pass.
             if(proof.Confirm(source.Candidate,source.AlbumId) is {} match)
                 verified.Add(source with{Candidate=source.Candidate with{CatalogMatch=match},ReleaseEvidence=proof});
         }
         return verified;
+    }
+
+    // Some regional editions change a section of a release but keep its full track list.
+    // Require a run of independently matching durations around every track used by this fallback.
+    static bool[] ConfirmDurationSections(double[] differences)
+    {
+        var confirmed=new bool[differences.Length];
+        for(int end=0,start=0;end<=differences.Length;end++)
+        {
+            if(end<differences.Length && differences[end]<=1000)continue;
+            if(end-start>=3)Array.Fill(confirmed,true,start,end-start);
+            start=end+1;
+        }
+        return confirmed;
     }
 
     static bool HasFlattenedPositions(IReadOnlyList<CatalogSong> source,IReadOnlyList<AppleCatalogSong> apple)

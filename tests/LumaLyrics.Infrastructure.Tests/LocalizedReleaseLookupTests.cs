@@ -17,6 +17,11 @@ public sealed class LocalizedReleaseLookupTests
     static readonly Track[] MultiPublished=[..Published,new("Nami No Hikari","Sora Choir","Yume No Izumi",190400)];
     static readonly Track[] MultiJapanese=[..Japanese,new("波の光","そら合唱団","夢の泉",190400)];
     static readonly Track[] MultiSource=[..Source,MultiJapanese[^1] with{Artist="Aki & Nene",DurationMs=190440}];
+    static readonly Track[] SectionPublished=[..MultiPublished,new("Tsuki No Uta","Sora Choir","Yume No Izumi",180800),
+        new("Mori No Asa","Sora Choir","Yume No Izumi",221000),new("Minato No Yume","Sora Choir","Yume No Izumi",201000)];
+    static readonly Track[] SectionJapanese=[..MultiJapanese,new("月の歌","そら合唱団","夢の泉",180800),
+        new("森の朝","そら合唱団","夢の泉",221000),new("港の夢","そら合唱団","夢の泉",201000)];
+    static readonly Track[] SectionSource=SectionJapanese.Select(track=>track with{Artist="Aki",DurationMs=track.DurationMs+40}).ToArray();
     const string Original="[00:04]静かな窓にひかりが差す\n[01:20]空を見上げて歩き出す\n[02:25]あたらしい風が吹く";
     const string Chinese="[00:04]光照进安静的窗\n[01:20]抬头望着天空启程\n[02:25]一阵新风吹来";
 
@@ -318,6 +323,34 @@ public sealed class LocalizedReleaseLookupTests
     }
 
     [Theory]
+    [InlineData("", 0, true, 0)]
+    [InlineData("section-break", 0, false, 0)]
+    [InlineData("off-vocal", 0, false, 0)]
+    [InlineData("", 8, false, 0)]
+    [InlineData("", 3, false, 3)]
+    [InlineData("", 1, false, 4)]
+    public async Task AnExactRecordingSectionSurvivesOtherEdits(string change, int issueShift, bool expected, int index)
+    {
+        var fixture = new Fixture(change, primaryAlbumCode: -462, issueShift: issueShift, sectionDurations: true);
+        using var provider = fixture.Provider();
+        var track = SectionPublished[index];
+        var result = await provider.LookupAsync(track, default);
+        var selected = AutomaticLyricsMatcher.Select(track, result)?.Candidate;
+        if (!expected)
+        {
+            Assert.Null(selected);
+            Assert.DoesNotContain(fixture.NetEaseRequests, path => path.StartsWith("/api/song/lyric?", StringComparison.Ordinal));
+            return;
+        }
+
+        Assert.NotNull(selected);
+        Assert.Equal(SourceSongId + index, selected.Id);
+        var binding = new LyricsBinding("fixture-binding","fixture-track",selected.Content,selected.SourceLabel,
+            false,0,false,ProviderJson:selected.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding, track));
+    }
+
+    [Theory]
     [InlineData(" - EP")]
     [InlineData(" - Single")]
     [InlineData(" – EP")]
@@ -593,14 +626,15 @@ public sealed class LocalizedReleaseLookupTests
         Assert.False(LibraryPrefetcher.QualityOf(binding,track with{Title="Other fixture track"}));
     }
 
-    sealed class Fixture(string change="",string lyric=Original,bool keywordHit=true,int? primaryAlbumCode=null,int issueShift=0,bool multiDisc=false)
+    sealed class Fixture(string change="",string lyric=Original,bool keywordHit=true,int? primaryAlbumCode=null,
+        int issueShift=0,bool multiDisc=false,bool sectionDurations=false)
     {
         internal List<string> AppleRequests {get;}=[];
         internal List<string> NetEaseRequests {get;}=[];
         internal bool AppleUnavailable {get;set;}
         internal Func<Uri,HttpResponseMessage?>? AppleOverride {get;set;}
         internal Func<Uri,HttpResponseMessage?>? NetEaseOverride {get;set;}
-        int Count=>multiDisc?MultiPublished.Length:change=="single-different-artist"?1:2;
+        int Count=>sectionDurations?SectionPublished.Length:multiDisc?MultiPublished.Length:change=="single-different-artist"?1:2;
 
         internal ResilientLyricsProvider Provider(HttpMessageHandler? apple=null,TimeSpan? appleSearchDelay=null,
             TimeSpan? netEaseReleaseSearchDelay=null,ILyricsProvider? primary=null)
@@ -625,7 +659,8 @@ public sealed class LocalizedReleaseLookupTests
             if(AppleOverride?.Invoke(uri) is {} overridden)return overridden;
             bool jp=uri.Query.Contains("country=jp",StringComparison.Ordinal);
             bool lookup=uri.AbsolutePath=="/lookup";
-            var tracks=jp?(multiDisc?MultiJapanese:Japanese):(multiDisc?MultiPublished:Published);
+            var tracks=sectionDurations?(jp?SectionJapanese:SectionPublished)
+                :multiDisc?(jp?MultiJapanese:MultiPublished):(jp?Japanese:Published);
             if(!jp && lookup && (change is "localized-us-lookup" or "localized-us-lookup-other-disc"))
                 tracks=Published.Select((track,i)=>track with{Album=Japanese[i].Album,Title=i==0?Japanese[i].Title:track.Title}).ToArray();
             if(jp && change=="over-limit-refined")
@@ -669,11 +704,13 @@ public sealed class LocalizedReleaseLookupTests
             }
             if(primaryAlbumCode is not null && uri.AbsolutePath==$"/api/v1/album/{SourceAlbumId}")
             {
-                var songs=(multiDisc?MultiSource:Source).Select((track,i)=>new
+                var tracks=sectionDurations?SectionSource:multiDisc?MultiSource:Source;
+                var songs=tracks.Select((track,i)=>new
                 {
                     id=SourceSongId+i,name=change=="off-vocal" && i==1?track.Title+" (Off Vocal)":track.Title,
                     ar=track.Artist.Split(" & ").Select(name=>new{name}),al=new{id=SourceAlbumId,name=track.Album},
-                    dt=track.DurationMs+(change=="reference-duration" && i==1?1100:0),
+                    dt=track.DurationMs+(change=="reference-duration" && i==1?1100:0)
+                        +(sectionDurations && (i==3 || change=="section-break" && i==1)?3100:0),
                     no=change=="positions" && i==2?2:i+1,cd=change=="disc-missing" && i==2?null:"01",
                     disc=change=="disc-conflict" && i==2?"02":null
                 }).Reverse().ToArray();

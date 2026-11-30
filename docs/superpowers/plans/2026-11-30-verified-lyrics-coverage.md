@@ -55,6 +55,72 @@ int durationTolerance = exactPositions && closeDates ? 2000 : 1000;
 - [x] 匹配策略从 13 升至 14，在 `LyricsPolicyTests.UpgradeInvalidatesOldFailuresOnceAndPreservesManualData` 补策略 13 的升级用例。
 - [x] 运行 Release 构建、两组单测及隔离的 `--verify-lyric-acquisition` 与 `--verify-batch-lyrics`。用本地私有证据重跑已定位的同版动态、同版纯音乐和不同版负例。将真实核验结果写入开发记录，随行为变更一起提交。
 
+## 第二轮 · 同一发行的连续录音区段
+
+涉及 `NetEaseTranslationProvider.ConfirmAlbum` 和 `LocalizedReleaseLookupTests`。当前对比已确认完整曲序、曲名和版本一致，但同一发行的部分录音时长有明显差异。
+
+- [x] 用合成发行测试前段时长吻合、中间曲目时长不同、随后两首又吻合的情况。前段可用。时长不同的录音和不足三首的尾段保持待确认。另测前段中间插入时长差、标题版本变化和发行日期过远。
+
+```csharp
+[InlineData("", 0, true, 0)]
+[InlineData("section-break", 0, false, 0)]
+[InlineData("off-vocal", 0, false, 0)]
+[InlineData("", 8, false, 0)]
+[InlineData("", 3, false, 3)]
+[InlineData("", 1, false, 4)]
+public async Task AnExactRecordingSectionSurvivesOtherEdits(
+    string change, int issueShift, bool accepted, int index)
+{
+    var fixture = new Fixture(change, primaryAlbumCode: -462, issueShift: issueShift, sectionDurations: true);
+    using var provider = fixture.Provider();
+    var result = await provider.LookupAsync(SectionPublished[index], default);
+    Assert.Equal(accepted, AutomaticLyricsMatcher.Select(SectionPublished[index], result) is not null);
+}
+```
+
+- [x] 在改实现前运行新增测试，复现同一录音被整张发行挡住的情况。
+- [x] 保留完整曲序、曲名、版本和已知时长验证。普通整张验证未通过时，只对有明确且相近发行日期、相同专辑名称和原生曲序逐项一致的发行启用区段验证。
+
+```csharp
+for (int end = 0, start = 0; end <= durations.Length; end++)
+{
+    if (end < durations.Length && durations[end] <= 1000)
+        continue;
+    if (end - start >= 3)
+        Array.Fill(confirmed, true, start, end - start);
+    start = end + 1;
+}
+```
+
+- [x] 仅使用通过确认的曲目生成原证据格式。策略升至 15，验证从 14 升级后会重新评估相关失败。
+- [x] 构建并运行单测及隔离的歌词获取、批量查词和译文专项。复查整张发行的 101 首缺词录音，核对实际采用证据，记录并提交。
+
+## 第三轮 · 同一专辑的不同语言曲名
+
+涉及 `NetEaseReleaseEvidence`、`NetEaseTranslationProvider.ConfirmAlbum` 和 `TranslatedTitleReleaseTests`。用已确认的 Apple 双地区目录锚定原专辑。保留网易云的原始曲名及来源证据。
+
+- [ ] 合成同名同艺人的六首发行。Apple 曲名使用拉丁字母，网易云曲名使用汉字。五首录音时长差在 150 毫秒内，第六首相差约 5 秒。验证五首可以采用，第六首、重复时长、错位、第二处时长差及同文字的不同歌名不能凭位置采用。
+
+```csharp
+[InlineData("", 0, true)]
+[InlineData("", 5, false)]
+[InlineData("ambiguous-duration", 0, false)]
+[InlineData("second-edit", 0, false)]
+[InlineData("reordered", 0, false)]
+[InlineData("same-script-mismatch", 0, false)]
+public async Task TranslatedTitleRequiresTheWholeRelease(string variant, int index, bool accepted)
+{
+    var fixture = new Fixture(variant);
+    using var provider = fixture.Provider();
+    var result = await provider.LookupAsync(fixture.Tracks[index], default);
+    Assert.Equal(accepted, AutomaticLyricsMatcher.Select(fixture.Tracks[index], result) is not null);
+}
+```
+
+- [ ] 仅在发行名称与艺人相符、完整碟号与曲序逐项一致、且候选曲名确实跨文字时启用。整张发行至少有五首可核对的录音。允许一个时长不同的曲目留在目录中，目标录音的时长差不得超过 150 毫秒，而且其时长指向双方目录各一条录音。冲突的录音版本仍拒绝。
+- [ ] 将两边的逐曲时长和采用位置保留在可选的 `TranslatedTitle` 证据字段中。离线重读时验证曲名文字、时长、位置和唯一性。没有使用此路线的记录仍使用原字段。
+- [ ] 匹配策略升至 16。联网复测曲目译名与时长不同的约束，在隔离副本比较新增原词和拒绝原因。验证既有本地原词和手动绑定。
+
 ## 后续迭代和验收
 
 1. 优先复查高频缺词专辑和已经手动找到原词的其他样本，包括译名、合唱署名和重发版。按每一类能证明的录音关系补一条正例和一条相邻的错误版本负例。
