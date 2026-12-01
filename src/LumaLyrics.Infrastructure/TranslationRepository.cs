@@ -39,11 +39,12 @@ public sealed class TranslationRepository : IDisposable
         var indexes=new HashSet<int>();
         foreach(var line in translation.Lines)if(line is null || line.GroupIndex<0 || line.GroupIndex>20000 || !indexes.Add(line.GroupIndex) || string.IsNullOrWhiteSpace(line.Text) || line.Text.Length>4000)throw new InvalidDataException("中文译文的逐行对应无效。");
     }
-    public ChineseTranslation? Find(Track input,LyricsDocument document)
+    public ChineseTranslation? Find(Track input,LyricsDocument document)=>Find(input,document,null);
+    internal ChineseTranslation? Find(Track input,LyricsDocument document,string? precomputedHash)
     {
         if(document.Instrumental || !document.IsSynced)return null;
         var track=TrackMetadata.FromAppleSession(input);
-        using var c=Command("SELECT Content FROM Translations WHERE Fingerprint=$f AND SourceHash=$h AND ($d IS NULL OR Duration IS NULL OR ABS(Duration-$d)<=5000)",("$f",track.Fingerprint),("$h",TranslationAlignment.Hash(document.Raw)),("$d",track.DurationMs));
+        using var c=Command("SELECT Content FROM Translations WHERE Fingerprint=$f AND SourceHash=$h AND ($d IS NULL OR Duration IS NULL OR ABS(Duration-$d)<=5000)",("$f",track.Fingerprint),("$h",precomputedHash??TranslationAlignment.Hash(document.Raw)),("$d",track.DurationMs));
         if(c.ExecuteScalar() is not string content)return null;
         var translation=Read(content);
         return translation.Lines.All(l=>l.GroupIndex<document.Groups.Count && TranslationAlignment.IsLyricText(document.Groups[l.GroupIndex].Text))?translation:null;
@@ -73,14 +74,35 @@ public sealed class TranslationRepository : IDisposable
     public void Sync(IReadOnlyList<(string Key,Track Track,string Hash,int Priority)> rows)
     {
         using var tx=db.BeginTransaction();Execute("UPDATE PreparationQueue SET Active=0");
-        foreach(var (key,t,hash,priority) in rows)
-            Execute("""
-                INSERT INTO PreparationQueue(Id,Fingerprint,Title,Artist,Album,Duration,OriginalHash,Priority,Active) VALUES($id,$f,$t,$a,$al,$d,$h,$p,1)
-                ON CONFLICT(Id) DO UPDATE SET
-                State=CASE WHEN PreparationQueue.Fingerprint<>excluded.Fingerprint OR PreparationQueue.OriginalHash<>excluded.OriginalHash OR ABS(COALESCE(PreparationQueue.Duration,0)-COALESCE(excluded.Duration,0))>5000 THEN 'Pending' ELSE PreparationQueue.State END,
-                RetryUtc=CASE WHEN PreparationQueue.Fingerprint<>excluded.Fingerprint OR PreparationQueue.OriginalHash<>excluded.OriginalHash THEN NULL ELSE PreparationQueue.RetryUtc END,
-                Fingerprint=excluded.Fingerprint,Title=excluded.Title,Artist=excluded.Artist,Album=excluded.Album,Duration=excluded.Duration,OriginalHash=excluded.OriginalHash,Priority=excluded.Priority,Active=1
-                """,("$id",key),("$f",t.Fingerprint),("$t",t.Title),("$a",t.Artist),("$al",t.Album),("$d",t.DurationMs),("$h",hash),("$p",priority));
+        using var upsert=Command("""
+            INSERT INTO PreparationQueue(Id,Fingerprint,Title,Artist,Album,Duration,OriginalHash,Priority,Active) VALUES($id,$f,$t,$a,$al,$d,$h,$p,1)
+            ON CONFLICT(Id) DO UPDATE SET
+            State=CASE WHEN PreparationQueue.Fingerprint<>excluded.Fingerprint OR PreparationQueue.OriginalHash<>excluded.OriginalHash OR ABS(COALESCE(PreparationQueue.Duration,0)-COALESCE(excluded.Duration,0))>5000 THEN 'Pending' ELSE PreparationQueue.State END,
+            RetryUtc=CASE WHEN PreparationQueue.Fingerprint<>excluded.Fingerprint OR PreparationQueue.OriginalHash<>excluded.OriginalHash THEN NULL ELSE PreparationQueue.RetryUtc END,
+            Fingerprint=excluded.Fingerprint,Title=excluded.Title,Artist=excluded.Artist,Album=excluded.Album,Duration=excluded.Duration,OriginalHash=excluded.OriginalHash,Priority=excluded.Priority,Active=1
+            """);
+        upsert.Transaction=tx;
+        var id=upsert.Parameters.Add("$id",SqliteType.Text);
+        var fingerprint=upsert.Parameters.Add("$f",SqliteType.Text);
+        var title=upsert.Parameters.Add("$t",SqliteType.Text);
+        var artist=upsert.Parameters.Add("$a",SqliteType.Text);
+        var album=upsert.Parameters.Add("$al",SqliteType.Text);
+        var duration=upsert.Parameters.Add("$d",SqliteType.Real);
+        var originalHash=upsert.Parameters.Add("$h",SqliteType.Text);
+        var order=upsert.Parameters.Add("$p",SqliteType.Integer);
+        upsert.Prepare();
+        foreach(var (key,track,hash,priority) in rows)
+        {
+            id.Value=key;
+            fingerprint.Value=track.Fingerprint;
+            title.Value=track.Title;
+            artist.Value=track.Artist;
+            album.Value=track.Album;
+            duration.Value=(object?)track.DurationMs??DBNull.Value;
+            originalHash.Value=hash;
+            order.Value=priority;
+            upsert.ExecuteNonQuery();
+        }
         tx.Commit();
     }
     public IReadOnlyList<TranslationQueueItem> Queue()

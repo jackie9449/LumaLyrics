@@ -7,23 +7,46 @@ namespace LumaLyrics.App;
 public sealed partial class PlaybackCoordinator
 {
     readonly TranslationRepository translations;
-    CancellationTokenSource? translationCancellation;Task? translationTask;
+    CancellationTokenSource? translationCancellation;volatile Task? translationTask;
+    LyricsDocument? cachedHashDoc,cachedChineseDoc;
+    string? cachedHash;
+    bool cachedChinese;
     public ChineseTranslation? Translation {get;private set;}
     public string TranslationStatus {get;private set;}="播放有原词的歌曲后显示译文来源。";
     public TranslationProgress TranslationProgress {get;private set;}=new(0,0,0,0,0,0,0,0,0,false,"尚未准备中文译文。");
+    string DocumentHash(LyricsDocument document)
+    {
+        if(ReferenceEquals(cachedHashDoc,document))return cachedHash!;
+        cachedHash=TranslationAlignment.Hash(document.Raw);
+        cachedHashDoc=document;
+        return cachedHash;
+    }
+    bool IsDocumentChinese(LyricsDocument document)
+    {
+        if(ReferenceEquals(cachedChineseDoc,document))return cachedChinese;
+        cachedChinese=TranslationAlignment.IsChinese(string.Join("\n",document.Groups.Select(g=>g.Text).Where(TranslationAlignment.IsLyricText)));
+        cachedChineseDoc=document;
+        return cachedChinese;
+    }
     public void RefreshTranslation()
     {
         ChineseTranslation? next=null;
-        try{if(ActiveTrack is { } track && Document is { } doc)next=translations.Find(track,doc);}
+        try{if(ActiveTrack is { } track && Document is {IsSynced:true,Instrumental:false} doc)next=translations.Find(track,doc,DocumentHash(doc));}
         catch(Exception e) when(e is IOException or InvalidDataException or JsonException or Microsoft.Data.Sqlite.SqliteException){store.Logger.Warn("Translation","Could not read the saved translation",e);}
-        if((next is null)!=(Translation is null) || next is not null&&Translation is not null&&(next.SourceHash!=Translation.SourceHash || next.Source!=Translation.Source || next.PreparedUtc!=Translation.PreparedUtc || !next.Lines.SequenceEqual(Translation.Lines))){Translation=next;InvalidateWorkspace();}
-        TranslationStatus=Document?.Instrumental==true?"纯音乐，无需译文。":Translation is { } translation?$"{translation.Source}\n{(translation.Draft&&!OfflineTranslationWorkflow.IsMachine(translation)?$"AI 生成 · 已准备 {translation.Lines.Count} 行":translation.Review)}":Document is not {IsSynced:true}?"请先取得与歌曲版本一致的动态原词。":TranslationAlignment.IsChinese(string.Join("\n",Document.Groups.Where(g=>TranslationAlignment.IsLyricText(g.Text)).Select(g=>g.Text)))?"原词以中文为主。":"暂无与当前原词完整对应的中文译文，保持留空。";
+        if((next is null)!=(Translation is null) || next is not null && Translation is { } current &&
+            (next.SourceHash!=current.SourceHash || next.Source!=current.Source || next.SourceUrl!=current.SourceUrl ||
+             next.Review!=current.Review || next.Draft!=current.Draft || next.PreparedUtc!=current.PreparedUtc ||
+             !next.Lines.SequenceEqual(current.Lines)))
+        {
+            Translation=next;
+            InvalidateWorkspace();
+        }
+        TranslationStatus=Document?.Instrumental==true?"纯音乐，无需译文。":Translation is { } translation?$"{translation.Source}\n{(translation.Draft&&!OfflineTranslationWorkflow.IsMachine(translation)?$"AI 生成 · 已准备 {translation.Lines.Count} 行":translation.Review)}":Document is not {IsSynced:true} synced?"请先取得与歌曲版本一致的动态原词。":IsDocumentChinese(synced)?"原词以中文为主。":"暂无与当前原词完整对应的中文译文，保持留空。";
     }
-    void RefreshTranslationProgress()
+    static TranslationProgress ReadTranslationSummary(string root,string message,bool running)
     {
-        var path=TranslationPreparation.ProgressPath(store.Root);
-        if(File.Exists(path)){var recorded=JsonSerializer.Deserialize<TranslationProgress>(File.ReadAllText(path));TranslationProgress=translations.Progress(recorded?.Message??"",TranslationPreparation.IsRunning(store.Root));}
-        else TranslationProgress=translations.Progress(running:TranslationPreparation.IsRunning(store.Root));
+        using var reader=new TranslationRepository(root,readOnly:true);
+        return reader.Progress(message,running);
     }
     public void SetTranslationVisibility(bool enabled)
     {Settings.ShowChineseTranslation=enabled;SaveSettings();RefreshTranslation();Updated?.Invoke();}
@@ -33,7 +56,8 @@ public sealed partial class PlaybackCoordinator
     {
         if(disposed)return;
         if(!Settings.OnlineLookup){TranslationProgress=TranslationProgress with{Message="请在常规设置中开启联网查词，已有译文可离线显示。"};Updated?.Invoke();return;}
-        if(translationTask is {IsCompleted:false} || TranslationPreparation.IsRunning(store.Root)){RefreshTranslationProgress();Updated?.Invoke();return;}
+        // Running workers publish their own updates; the monitor observes external workers.
+        if(translationTask is {IsCompleted:false} || TranslationPreparation.IsRunning(store.Root))return;
         var path=Settings.LibraryPath??AppleMusicLibraryReader.Discover();
         if(path is null){TranslationProgress=TranslationProgress with{Message="未找到 Apple Music 资料库，请先在资料库窗口选择。"};Updated?.Invoke();return;}
         translationCancellation?.Dispose();translationCancellation=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);var token=translationCancellation.Token;

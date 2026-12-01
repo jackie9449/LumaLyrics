@@ -11,6 +11,13 @@ public sealed class ThemeBackdrop : FrameworkElement
     static readonly DependencyProperty InkProperty=ResourceProperty("Ink",typeof(Brush),Brushes.Gray);
     static readonly DependencyProperty AccentProperty=ResourceProperty("Accent",typeof(Brush),Brushes.Gray);
     static readonly DependencyProperty GlowProperty=ResourceProperty("Glow",typeof(Brush),Brushes.Gray);
+    static Pen LinePen(Brush brush,double thickness)
+    {
+        var pen=new Pen(brush,thickness);
+        // Theme color animations own their live brush instances.
+        if(brush.IsFrozen)pen.Freeze();
+        return pen;
+    }
     public ThemeBackdrop()
     {
         IsHitTestVisible=false;ClipToBounds=true;
@@ -31,13 +38,15 @@ public sealed class ThemeBackdrop : FrameworkElement
                 dc.PushOpacity(.38);dc.DrawRoundedRectangle(glow,null,new Rect(w-264,-120,360,220),100,100);dc.Pop();
                 dc.PushOpacity(.12);dc.DrawEllipse(accent,null,new(w-65,70),44,44);dc.Pop();break;
             case "paper":
-                dc.PushOpacity(.012);for(double y=7;y<h;y+=7)dc.DrawLine(new Pen(ink,.5),new(0,y),new(w,y));dc.Pop();
-                dc.PushOpacity(.22);dc.DrawLine(new Pen(ink,.6),new(24,h-14),new(w-24,h-14));dc.Pop();break;
+                dc.PushOpacity(.012);var rule=LinePen(ink,.5);
+                for(double y=7;y<h;y+=7)dc.DrawLine(rule,new(0,y),new(w,y));dc.Pop();
+                dc.PushOpacity(.22);dc.DrawLine(LinePen(ink,.6),new(24,h-14),new(w-24,h-14));dc.Pop();break;
             case "studio":
-                dc.PushOpacity(.035);var grid=new Pen(ink,.6);
+                dc.PushOpacity(.035);var grid=LinePen(ink,.6);
                 for(double x=24;x<w;x+=48)dc.DrawLine(grid,new(x,0),new(x,h));
                 for(double y=24;y<h;y+=48)dc.DrawLine(grid,new(0,y),new(w,y));dc.Pop();
-                dc.PushOpacity(.24);for(int i=0;i<24;i++)dc.DrawLine(new Pen(accent,1),new(w-218+i*7,20),new(w-218+i*7,i%4==0?29:24));dc.Pop();break;
+                dc.PushOpacity(.24);var accents=LinePen(accent,1);
+                for(int i=0;i<24;i++)dc.DrawLine(accents,new(w-218+i*7,20),new(w-218+i*7,i%4==0?29:24));dc.Pop();break;
             case "bauhaus":
                 dc.PushOpacity(.22);dc.DrawRectangle(glow,null,new Rect(w-184,0,82,13));dc.DrawRectangle(accent,null,new Rect(w-102,0,102,13));dc.Pop();
                 dc.PushOpacity(.075);dc.DrawEllipse(accent,null,new(w+4,36),96,96);dc.Pop();break;

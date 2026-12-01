@@ -72,8 +72,7 @@ public partial class MainWindow
             {
                 await Task.Delay(100);
                 var s=coordinator.Snapshot;var latest=coordinator.Source.Latest;
-                if(s is not {Status:PlayState.Playing,PositionMs:not null,TimelineUtc:not null} || latest is null
-                    || s.SessionId!=latest.SessionId || s.Generation!=latest.Generation || s.Revision!=latest.Revision || s.MonotonicTicks!=latest.MonotonicTicks)continue;
+                if(s is not {Status:PlayState.Playing,PositionMs:not null,TimelineUtc:not null} || !s.HasSameMediaState(latest))continue;
                 double? position=coordinator.Position;if(position is null)continue;
                 playing++;
                 double elapsed=Stopwatch.GetElapsedTime(s.MonotonicTicks).TotalMilliseconds;

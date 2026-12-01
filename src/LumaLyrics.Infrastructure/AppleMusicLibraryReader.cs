@@ -18,6 +18,8 @@ public sealed record LibrarySnapshot(string Path,int DeclaredCount,IReadOnlyList
 public sealed partial class AppleMusicLibraryReader
 {
     const int MaximumBytes=256*1024*1024;
+    static readonly object cacheGate=new();
+    static readonly Dictionary<(string FullPath,long Length,long LastWriteUtcTicks),LibrarySnapshot> snapshots=new();
     public static string? Discover()
     {
         var music=Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
@@ -28,13 +30,38 @@ public sealed partial class AppleMusicLibraryReader
     public LibrarySnapshot Read(string path)
     {
         if(!Path.GetFileName(path).Equals("Library.musicdb",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("请选择 Apple Music 的 Library.musicdb。");
-        byte[] bytes;
-        using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+        lock(cacheGate)
         {
-            if(f.Length<160||f.Length>MaximumBytes)throw new InvalidDataException("资料库文件大小不受支持。");
-            bytes=new byte[(int)f.Length];f.ReadExactly(bytes);
+            var info=new FileInfo(path);
+            var key=(info.FullName,Length:info.Exists?info.Length:0,LastWriteUtcTicks:info.LastWriteTimeUtc.Ticks);
+            if(info.Exists && key.Length is <160 or >MaximumBytes)throw new InvalidDataException("资料库文件大小不受支持。");
+            if(snapshots.TryGetValue(key,out var cached))return cached;
+
+            byte[] bytes;
+            using(var f=new FileStream(info.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            {
+                long length=f.Length;
+                if(length is <160 or >MaximumBytes)throw new InvalidDataException("资料库文件大小不受支持。");
+                bytes=new byte[(int)length];f.ReadExactly(bytes);
+            }
+            var snapshot=Parse(bytes,info.FullName);
+            // Shares between callers must not expose mutable arrays or lists.
+            snapshot=snapshot with
+            {
+                Tracks=Array.AsReadOnly(snapshot.Tracks.ToArray()),
+                Playlists=Array.AsReadOnly(snapshot.Playlists.Select(playlist=>playlist with
+                {
+                    Tracks=Array.AsReadOnly(playlist.Tracks.ToArray())
+                }).ToArray())
+            };
+            info.Refresh();
+            if(info.Exists && bytes.LongLength==key.Length && (info.Length,info.LastWriteTimeUtc.Ticks)==(key.Length,key.LastWriteUtcTicks))
+            {
+                if(snapshots.Count==4)snapshots.Clear();
+                snapshots.Add(key,snapshot);
+            }
+            return snapshot;
         }
-        return Parse(bytes,Path.GetFullPath(path));
     }
     public LibrarySnapshot Parse(byte[] bytes,string path="fixture")
     {

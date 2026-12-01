@@ -13,6 +13,7 @@ internal static class LyricFontRenderer
 {
     // Only display strings, in bounded process memory; no disk/network cache.
     static readonly Dictionary<(string Font,string Default,LanguageFontPreferences Choices,string Language),FontFamily> Families = new();
+    static readonly Dictionary<string,FontFamily> RunFamilies = new(StringComparer.Ordinal);
     static readonly Dictionary<string,string?> Languages = new(StringComparer.Ordinal);
     internal static string Language(string text, string defaultLanguage)
     {
@@ -57,6 +58,11 @@ internal static class LyricFontRenderer
     internal static string Apply(TextBlock line, OverlayAppearance appearance, string? languageOverride=null)
     {
         string text=line.Text;
+        if(string.IsNullOrEmpty(text))
+        {
+            if(line.Inlines.Count>0)line.Inlines.Clear();
+            return LanguageFontCatalog.Effective(appearance,languageOverride??appearance.FontLanguage);
+        }
         string language = languageOverride ?? Language(text, appearance.FontLanguage);
         var font = Create(appearance, language);
         line.FontFamily = font;
@@ -77,7 +83,13 @@ internal static class LyricFontRenderer
         {
             string family=LanguageFontCatalog.Effective(appearance,segment.Language);
             string fallback=LyricFontLanguages.Get(segment.Language).Fallback;
-            line.Inlines.Add(new Run(segment.Text){Language=XmlLanguage.GetLanguage(segment.Language),FontFamily=new FontFamily(LanguageFontCatalog.Target(family)+", "+LanguageFontCatalog.Target(fallback)+", Global User Interface")});
+            string target=LanguageFontCatalog.Target(family)+", "+LanguageFontCatalog.Target(fallback)+", Global User Interface";
+            if(!RunFamilies.TryGetValue(target,out var runFamily))
+            {
+                if(RunFamilies.Count>=256)RunFamilies.Clear();
+                RunFamilies[target]=runFamily=new FontFamily(target);
+            }
+            line.Inlines.Add(new Run(segment.Text){Language=XmlLanguage.GetLanguage(segment.Language),FontFamily=runFamily});
         }
         return LanguageFontCatalog.Effective(appearance, language);
     }

@@ -15,8 +15,9 @@ public partial class OverlayWindow : Window
     public bool IsLocked { get; private set; }
     bool firstLock=true,placed;
     bool instrumental;
-    bool darkAdaptiveText;
-    readonly DispatcherTimer contrastTimer=new(){Interval=TimeSpan.FromMilliseconds(400)};
+    bool darkAdaptiveText,contrastSampling;
+    CancellationTokenSource? contrastCancellation;
+    readonly DispatcherTimer contrastTimer=new(){Interval=TimeSpan.FromSeconds(1)};
     bool appearanceEditing,visibleBeforeEditing,visibilityPreferenceBeforeEditing;
     bool pauseFaded;
     int opacityVersion,toolbarFadeVersion;
@@ -68,8 +69,8 @@ public partial class OverlayWindow : Window
         LocationChanged+=(_,_)=> {if(!placingStyle)stylePositionRemainder=0;if(placed)RememberPosition();QueueGeometryRefresh();backdrop.Refresh();};
         SizeChanged+=(_,_)=> { if(placed) {settings.OverlayWidth=ActualWidth;RoundRegion();}QueueGeometryRefresh();backdrop.Refresh();};
         DpiChanged+=(_,_)=>Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{if(closed)return;EnsureVisibleBounds();RoundRegion();backdrop.Refresh();}));
-        contrastTimer.Tick+=(_,_)=>UpdateAdaptiveText();
-        Closed+=(_,_)=>{closed=true;ClearPauseFadeClock();geometryRefresh?.Abort();nativeSource?.RemoveHook(MoveHook);nativeSource=null;HideHoverControls();contrastTimer.Stop();backdrop.Dispose();};
+        contrastTimer.Tick+=(_,_)=>UpdateAdaptiveText(timerTick:true);
+        Closed+=(_,_)=>{closed=true;ClearPauseFadeClock();geometryRefresh?.Abort();nativeSource?.RemoveHook(MoveHook);nativeSource=null;HideHoverControls();StopContrastSampling();backdrop.Dispose();};
     }
     nint MoveHook(nint handle,int message,nint w,nint l,ref bool handled)
     {
@@ -81,7 +82,7 @@ public partial class OverlayWindow : Window
     void SetInteractiveMove(bool active)
     {
         if(interactiveMove==active)return;interactiveMove=active;
-        if(active){contrastTimer.Stop();HideHoverControls();}
+        if(active){StopContrastSampling();HideHoverControls();}
         else
         {
             backdrop.Refresh();
@@ -134,11 +135,35 @@ public partial class OverlayWindow : Window
     {
         e.Handled=true;if(!syncingTranslationToggle)owner.SetOverlayChineseTranslation(ChineseTranslationToggle.IsChecked==true);
     }
-    void UpdateAdaptiveText()
+    void StopContrastSampling()
     {
+        contrastTimer.Stop();
+        contrastCancellation?.Cancel();
+    }
+    void UpdateAdaptiveText(bool timerTick=false)
+    {
+        if(closed || interactiveMove || !IsVisible || instrumental){StopContrastSampling();return;}
         var a=CurrentAppearance;
-        if(interactiveMove || !IsVisible || instrumental || !a.AdaptiveContrast || a.Material!="liquid" || a.Transparent){contrastTimer.Stop();return;}
-        contrastTimer.Start();var brightness=OverlayAmbientContrast.Brightness(this,a);if(!brightness.HasValue)return;
+        if(!a.AdaptiveContrast || a.Material!="liquid" || a.Transparent){StopContrastSampling();return;}
+        bool alreadyScheduled=contrastTimer.IsEnabled;
+        contrastTimer.Start();
+        if(contrastSampling || (alreadyScheduled && !timerTick))return;
+        var bounds=NativeWindow.Bounds(this);
+        if(bounds.Width<=0 || bounds.Height<=0)return;
+        _=SampleAdaptiveTextAsync(bounds,a);
+    }
+    async Task SampleAdaptiveTextAsync(System.Drawing.Rectangle bounds,OverlayAppearance a)
+    {
+        using var cancellation=new CancellationTokenSource();
+        contrastCancellation=cancellation;
+        contrastSampling=true;
+        var token=cancellation.Token;
+        double? brightness;
+        try{brightness=await Task.Run(()=>OverlayAmbientContrast.Brightness(bounds,a,token),token);}
+        catch(OperationCanceledException) when(token.IsCancellationRequested){return;}
+        finally{contrastSampling=false;contrastCancellation=null;}
+        if(!brightness.HasValue || token.IsCancellationRequested || closed || interactiveMove || !IsVisible || instrumental ||
+            CurrentAppearance!=a || NativeWindow.Bounds(this)!=bounds)return;
         bool next=OverlayContrast.UseDarkText(brightness.Value,darkAdaptiveText);if(next==darkAdaptiveText)return;
         darkAdaptiveText=next;LyricSurface.Apply(OverlayContrast.Paint(a,next),settings.ReduceMotion);
     }

@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-01 · 全链路运行效率优化（三批：I/O 哈希缓存、后台轮询去重与稳态渲染减负）
+
+- **P0（消除全库 SHA-256 重算与重复读盘）**：新增进程内有界 `VerifiedImageCache`（上限 4,096 条，按路径、大小、修改时间、预期哈希及尺寸键控），`MusicLibraryArtworkCatalog` 命中即跳过 `File.ReadAllBytes` 与 SHA-256 重算，`ArtworkCache.Read` 命中跳过尺寸解析与哈希重算，`ArtworkCache` 复用初始化标记与批量 `Sync` 预备命令；`AppleMusicLibraryReader.Read` 按路径/长度/修改时间复用最多 4 份 `Library.musicdb` 解析快照；`PlaybackQueueSidebar` 与 `MusicLibraryArtworkRefresh` 仅在总数/已缓存/高清数/运行态变化时触发刷新，忽略纯提示文案变化；`Track.Fingerprint` 按实例懒缓存并保留记录值相等与 `with` 语义；`PersonalLibrarySnapshot.Export` 改用指纹字典索引绑定匹配。
+- **P1（后台监控移出 UI 线程与轮询/写入去重）**：`PlaybackCoordinator` 每 2 秒外部进度与数据库监控移至后台线程，先比对 JSON 与 SQLite 主库/WAL 文件戳及运行锁状态，仅在实质变化或 5 分钟扫描到期时调度 UI，并仅在可见状态变更时触发 `Updated`；`GsmtcPlaybackSource.Publish` 对重复媒体快照去重（保留 `Latest` 最新采样供原生确认使用，并适配 `PlaybackClockVerification`）；`PlaybackTranslations` 按当前 `LyricsDocument` 复用文档哈希与中文判定；`LyricsRepository.FindCore` 仅在缺失或时长差超过 `0.001ms` 时写盘，`SyncLibrary` 与 `TranslationRepository.Sync` 复用预备命令。
+- **P2（30Hz 主循环减负、异步像素采样与渲染分配优化）**：`MainWindow.Tick` 仅在整秒或编辑/切窗时格式化 `vm.Time`，播放中按 `100ms` 步进阈值更新 `vm.Position`（主窗隐藏/最小化时跳过进度与状态文案更新，保持悬浮歌词与暂停淡出）；`OverlayWindow` 液态玻璃自适应对比度采样间隔从 `400ms` 调至 `1000ms` 并改用 `OverlayAmbientContrast.Brightness(Rectangle, ...)` 移至后台线程执行；`LyricFontRenderer` 缓存分段 `FontFamily` 并跳过空行排版，`OverlaySurface` 跳过空离场行字体更新，`GlassMaterialSurface` 预冻结非指针相关光学画刷/画笔，`ThemeBackdrop` 循环外复用 `Pen`。
+- **验证结果**：仓库自带 SDK 运行 `build -c Release --no-restore` 0 警告、0 错误；`test -c Release --no-build` 通过 Core 493/493、Infrastructure 1,002/1,002，共 1,495 项全部通过（0 失败、0 跳过，含新增指纹值语义、封面篡改失效及只读查词不写库验证）。隔离 `--verify-ui` 专项结果：`--verify-runtime-performance` 62/62、`--verify-playback-clock` 15/15、`--verify-library-browser` 108/108、`--verify-overlay-motion` 16/16、`--verify-translations` 145/145 全部通过；`--verify-language-fonts` 207/208 通过（仅 `languageMenu.keyboardMovesFocus` 因非激活后台测试窗未获键盘焦点未通过）；`--verify-playback-sidebar` 182/183 通过（单跑复验相同，仅 `handoff.songMetadataDoesNotImplyActionIsReady` 因未改动的 UIA 共享计时器夹具时序门槛未通过）；`--verify-glass-materials` 在 `GlassVisualVerification` 调用 `Graphics.CopyFromScreen` 时因当前非交互式桌面会话返回 `Win32Exception (6): 句柄无效`。真实 Apple Music 播放现场 CPU/内存 Profiler 采样仍待后续实机观察。
+
 ## 2026-12-01 · 界面样式补齐、首句歌词过渡、主题动效节奏与矢量图标统一
 
 - 补齐样式与主题缺口：在 `ThemeManager` 新增按主题深浅区分且不参与换色动画的 `ErrorBrush`（深色 `#FF8A80` / 浅色 `#B3261E`），将 `AppearanceEditor` 校验提示改绑 `ErrorBrush` 并为 20×20 选色块启用 `ThemeIdentity.SuppressChrome` 与 `5px` 反馈圆角；`MainWindowTheme` 中「雾白」主题歌词面板阴影色改为读取 `ThemeManager.Current.Muted`；`ApplicationStyles.xaml` 新增隐式 `Expander` 样式与 `ControlTemplate`，接入 `AppMotion` 状态层与可旋转矢量展开箭头。

@@ -3,6 +3,25 @@ namespace LumaLyrics.Core.Tests;
 public class LyricsTests
 {
     [Fact]
+    public void CachedTrackFingerprintPreservesValueEqualityAndIsRecomputedForCopies()
+    {
+        var track = new Track("Song", "Singer", "Album", 180000);
+        var equal = new Track("Song", "Singer", "Album", 180000);
+        int hashCode = track.GetHashCode();
+
+        string fingerprint = track.Fingerprint;
+        Assert.Same(fingerprint, track.Fingerprint);
+        Assert.Equal(equal, track);
+        Assert.Equal(hashCode, track.GetHashCode());
+        Assert.Equal(equal.GetHashCode(), track.GetHashCode());
+
+        Assert.NotEqual(fingerprint, (track with { Title = "Another song" }).Fingerprint);
+        Assert.NotEqual(fingerprint, (track with { Artist = "Another singer" }).Fingerprint);
+        Assert.NotEqual(fingerprint, (track with { Album = "Another album" }).Fingerprint);
+        Assert.NotEqual(track, track with { DurationMs = 185000 });
+    }
+
+    [Fact]
     public void ColonDelimitedMillisecondsKeepTheOriginalTimelineAndText()
     {
         const string raw = "[offset:+250]\n[00:04:005][00:07.010]A\n[00:10:100]\n[01:02:03]ambiguous";

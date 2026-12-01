@@ -11,55 +11,108 @@ internal sealed class GlassMaterialSurface : FrameworkElement
     Point light=new(.25,0);
     bool active,reduceMotion;
     static readonly Brush grain=CreateGrain();
-    internal void Apply(OverlayAppearance value,bool reduced){appearance=value;reduceMotion=reduced;InvalidateVisual();}
+    Brush? background,highlight;
+    Pen? meniscus,rim,innerRim;
+
+    public GlassMaterialSurface()=>BuildOptics();
+
+    internal void Apply(OverlayAppearance value,bool reduced)
+    {
+        var old=appearance;
+        if(old==value && reduceMotion==reduced)return;
+        appearance=value;
+        reduceMotion=reduced;
+        if((old.Material,old.Transparent,old.Opacity,old.Background,old.Accent,old.GlassIntensity,old.Border)!=
+           (value.Material,value.Transparent,value.Opacity,value.Background,value.Accent,value.GlassIntensity,value.Border))
+            BuildOptics();
+        InvalidateVisual();
+    }
+    void BuildOptics()
+    {
+        var a=appearance;
+        background=highlight=null;
+        meniscus=rim=innerRim=null;
+        if(a.Transparent || a.Opacity<=0)return;
+        background=Solid(a.Background,a.Opacity);
+        switch(a.Material)
+        {
+            case "liquid":
+                highlight=Gradient(1,("#16FFFFFF",0),("#00FFFFFF",.32),("#00000000",.7),("#10060E1D",1));
+                meniscus=Frozen(new Pen(Gradient(1,("#00FFFFFF",0),("#00FFFFFF",.4),("#16030B1B",1)),3));
+                if(a.Border)
+                {
+                    double strength=.46+.5*a.GlassIntensity;
+                    rim=Frozen(new Pen(Gradient(strength,("#F2FFFFFF",0),("#66FFFFFF",.15),("#0DFFFFFF",.46),("#A8FFFFFF",1)),1));
+                    innerRim=Frozen(new Pen(Gradient(1,("#33FFFFFF",0),("#00FFFFFF",.36),("#12010B1B",1)),1));
+                }
+                break;
+            case "frost":
+                highlight=Gradient(1,("#20FFFFFF",0),("#04FFFFFF",.55),("#0BFFFFFF",1));
+                if(a.Border)rim=Frozen(new Pen(Gradient(1,("#9CFFFFFF",0),("#18FFFFFF",.5),("#20A6AEB8",1)),1));
+                break;
+            default:
+                if(a.Material=="aurora")
+                    highlight=Gradient(a.GlassIntensity*.43,(a.Accent,0),("#778CE1",.42),("#469AAB",1));
+                else if(a.Material is "material" or "paper")
+                    highlight=Frozen(new RadialGradientBrush(OverlaySurface.ColorOf(a.Accent),Colors.Transparent)
+                    {
+                        Center=new(.98,1),GradientOrigin=new(.98,1),RadiusX=.8,RadiusY=1.5,Opacity=a.GlassIntensity*.16
+                    });
+                if(a.Border)rim=Frozen(new Pen(Solid("#FFFFFF",.16),1));
+                break;
+        }
+    }
     internal void SetInteraction(Point point,bool value)
     {
         var next=reduceMotion || !appearance.Animations?new Point(.25,0):new Point(Math.Clamp(point.X,0,1),Math.Clamp(point.Y,0,1));
-        if(active==value && (next-light).Length<.008)return;light=next;active=value;InvalidateVisual();
+        if(active==value && (next-light).Length<.008)return;
+        light=next;active=value;
+        if(appearance.Material=="liquid")InvalidateVisual();
     }
     protected override void OnRender(DrawingContext dc)
     {
-        var a=appearance;if(a.Transparent || a.Opacity<=0 || ActualWidth<=0 || ActualHeight<=0)return;
+        var a=appearance;if(background is null || ActualWidth<=0 || ActualHeight<=0)return;
         var bounds=new Rect(0,0,ActualWidth,ActualHeight);double radius=a.ResolveCornerRadius(bounds.Width,bounds.Height);
         var shape=new RectangleGeometry(bounds,radius,radius);dc.PushClip(shape);
-        dc.DrawRoundedRectangle(Solid(a.Background,a.Opacity),null,bounds,radius,radius);
+        dc.DrawRoundedRectangle(background,null,bounds,radius,radius);
         // Every optical layer must also disappear continuously as the background reaches zero.
         dc.PushOpacity(a.BackgroundEffectOpacity());
-        bool liquid=a.Material=="liquid",frost=a.Material=="frost";
-        if(liquid)
+        if(a.Material=="liquid")
         {
             // Wide, soft reflection and a neutral meniscus rather than a colored neon glow.
             var reflection=new RadialGradientBrush(Colors.White,Colors.Transparent){Center=new(light.X,-.2),GradientOrigin=new(light.X,-.2),RadiusX=.85,RadiusY=2.3,Opacity=(.07+(active?.055:0))*a.GlassIntensity};
             dc.DrawRectangle(reflection,null,bounds);
-            dc.DrawRectangle(Gradient(("#16FFFFFF",0),("#00FFFFFF",.32),("#00000000",.7),("#10060E1D",1)),null,bounds);
-            dc.DrawRoundedRectangle(null,new Pen(Gradient(("#00FFFFFF",0),("#00FFFFFF",.4),("#16030B1B",1)),3),Inset(bounds,1.5),Math.Max(0,radius-1.5),Math.Max(0,radius-1.5));
-            if(a.Border)
-            {
-                var rim=Gradient(("#F2FFFFFF",0),("#66FFFFFF",.15),("#0DFFFFFF",.46),("#A8FFFFFF",1));rim.Opacity=.46+.5*a.GlassIntensity;
-                dc.DrawRoundedRectangle(null,new Pen(rim,1),Inset(bounds,.5),Math.Max(0,radius-.5),Math.Max(0,radius-.5));
-                dc.DrawRoundedRectangle(null,new Pen(Gradient(("#33FFFFFF",0),("#00FFFFFF",.36),("#12010B1B",1)),1),Inset(bounds,1.7),Math.Max(0,radius-1.7),Math.Max(0,radius-1.7));
-            }
         }
-        else if(frost)
+        if(highlight is not null)dc.DrawRectangle(highlight,null,bounds);
+        if(a.Material=="frost")
         {
-            dc.DrawRectangle(Gradient(("#20FFFFFF",0),("#04FFFFFF",.55),("#0BFFFFFF",1)),null,bounds);
             dc.PushOpacity(.22+.22*a.GlassIntensity);dc.DrawRectangle(grain,null,bounds);dc.Pop();
-            if(a.Border)dc.DrawRoundedRectangle(null,new Pen(Gradient(("#9CFFFFFF",0),("#18FFFFFF",.5),("#20A6AEB8",1)),1),Inset(bounds,.5),Math.Max(0,radius-.5),Math.Max(0,radius-.5));
         }
-        else
-        {
-            if(a.Material=="aurora")
-            {dc.PushOpacity(a.GlassIntensity*.43);dc.DrawRectangle(Gradient((a.Accent,0),("#778CE1",.42),("#469AAB",1)),null,bounds);dc.Pop();}
-            else if(a.Material is "material" or "paper")
-                dc.DrawRectangle(new RadialGradientBrush(OverlaySurface.ColorOf(a.Accent),Colors.Transparent){Center=new(.98,1),GradientOrigin=new(.98,1),RadiusX=.8,RadiusY=1.5,Opacity=a.GlassIntensity*.16},null,bounds);
-            if(a.Border)dc.DrawRoundedRectangle(null,new Pen(Solid("#FFFFFF",.16),1),Inset(bounds,.5),Math.Max(0,radius-.5),Math.Max(0,radius-.5));
-        }
+        DrawEdge(meniscus,1.5);
+        DrawEdge(rim,.5);
+        DrawEdge(innerRim,1.7);
         dc.Pop();dc.Pop();
+
+        void DrawEdge(Pen? pen,double inset)
+        {
+            if(pen is null)return;
+            double insetRadius=Math.Max(0,radius-inset);
+            dc.DrawRoundedRectangle(null,pen,Inset(bounds,inset),insetRadius,insetRadius);
+        }
     }
     static Rect Inset(Rect r,double value)=>new(value,value,Math.Max(0,r.Width-value*2),Math.Max(0,r.Height-value*2));
-    static SolidColorBrush Solid(string value,double opacity){var brush=new SolidColorBrush(OverlaySurface.ColorOf(value)){Opacity=opacity};brush.Freeze();return brush;}
-    static LinearGradientBrush Gradient(params (string Color,double Position)[] stops)
-    {var brush=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,1)};foreach(var stop in stops)brush.GradientStops.Add(new(OverlaySurface.ColorOf(stop.Color),stop.Position));return brush;}
+    static T Frozen<T>(T resource) where T:Freezable
+    {
+        resource.Freeze();
+        return resource;
+    }
+    static SolidColorBrush Solid(string value,double opacity)=>Frozen(new SolidColorBrush(OverlaySurface.ColorOf(value)){Opacity=opacity});
+    static LinearGradientBrush Gradient(double opacity,params (string Color,double Position)[] stops)
+    {
+        var brush=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,1),Opacity=opacity};
+        foreach(var stop in stops)brush.GradientStops.Add(new(OverlaySurface.ColorOf(stop.Color),stop.Position));
+        return Frozen(brush);
+    }
     static Brush CreateGrain()
     {
         var drawing=new DrawingGroup();using(var dc=drawing.Open())

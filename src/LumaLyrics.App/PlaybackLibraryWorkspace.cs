@@ -6,7 +6,7 @@ namespace LumaLyrics.App;
 public sealed partial class PlaybackCoordinator
 {
     const int BatchConcurrency=3;
-    CancellationTokenSource? workspaceCancellation;Task? workspaceOperation;
+    CancellationTokenSource? workspaceCancellation;volatile Task? workspaceOperation;
     internal ILyricsProvider? WorkspaceOriginalProvider {get;set;}
     internal ITranslationProvider? WorkspaceChineseProvider {get;set;}
     public string WorkspaceMessage {get;private set;}="选择歌曲后，一次准备原词与中文译文。";

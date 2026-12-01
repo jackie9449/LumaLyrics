@@ -24,8 +24,11 @@ internal sealed partial class MusicLibraryView
     }
     internal void ObserveArtworkProgress(ArtworkProgress progress)
     {
-        if(disposed || observedArtwork==progress)return;
-        bool changed=observedArtwork is not null;observedArtwork=progress;
+        if(disposed)return;
+        var previous=observedArtwork;
+        observedArtwork=progress;
+        if(previous is not null && (previous.Total,previous.Cached,previous.HighResolution,previous.Running)==(progress.Total,progress.Cached,progress.HighResolution,progress.Running))return;
+        bool changed=previous is not null;
         if(changed){artworkRevision++;ScheduleArtworkRefresh();}
     }
     void ScheduleArtworkRefresh()

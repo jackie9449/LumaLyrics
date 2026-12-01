@@ -1,5 +1,6 @@
 using LumaLyrics.Core;
 using LumaLyrics.Infrastructure;
+using Microsoft.Data.Sqlite;
 namespace LumaLyrics.Infrastructure.Tests;
 public class StorageTests : IDisposable
 {
@@ -16,6 +17,40 @@ public class StorageTests : IDisposable
         var t=new Track("Title","Singer","Album",120000);using var db=new LyricsRepository(Path.Combine(dir,"lyrics.db"));var b=db.Save(t,"A","LRCLIB #1",false);db.SetOffset(b.Id,200);db.RememberFailure(t);Assert.True(db.HasFailure(t));var replacement=db.Save(t,"B","本地导入",true);Assert.Equal(0,replacement.OffsetMs);Assert.False(db.HasFailure(t));
     }
     [Fact] public void DifferentRecordingDurationDoesNotCollide(){var t=new Track("Title","Singer","Album",120000);using var db=new LyricsRepository(Path.Combine(dir,"lyrics.db"));db.Save(t,"A","本地导入",true);Assert.Null(db.Find(t with{DurationMs=160000}));}
+    [Fact]
+    public void FindingLyricsOnlyWritesWhenTheDurationChanges()
+    {
+        string path=Path.Combine(dir,"lyrics.db");
+        var track=new Track("Song","Singer","Album",null);
+        using var repository=new LyricsRepository(path);
+        var binding=repository.Save(track,"[00:01]Original","local",true);
+        using var database=new SqliteConnection($"Data Source={path}");
+        database.Open();
+        using var command=database.CreateCommand();
+        command.CommandText="""
+            CREATE TABLE DurationUpdates(Duration REAL);
+            CREATE TRIGGER CountDurationUpdates AFTER UPDATE OF Duration ON Tracks
+            BEGIN
+                INSERT INTO DurationUpdates VALUES(new.Duration);
+            END;
+            """;
+        command.ExecuteNonQuery();
+
+        var timed=track with{DurationMs=120000};
+        Assert.Equal(binding,repository.FindReadOnly(timed));
+        Assert.Equal(binding,repository.Find(timed));
+        Assert.Equal(binding,repository.Find(timed));
+        Assert.Equal(binding,repository.Find(timed with{DurationMs=120000.0005}));
+        Assert.Equal(binding,repository.Find(timed with{DurationMs=120001}));
+
+        command.CommandText="SELECT Duration FROM DurationUpdates ORDER BY rowid";
+        using var updates=command.ExecuteReader();
+        Assert.True(updates.Read());
+        Assert.Equal(120000d,updates.GetDouble(0));
+        Assert.True(updates.Read());
+        Assert.Equal(120001d,updates.GetDouble(0));
+        Assert.False(updates.Read());
+    }
     [Fact] public void ExplicitPlainTextSurvivesReloadWithoutMutatingOriginal(){using var db=new LyricsRepository(Path.Combine(dir,"lyrics.db"));var t=new Track("A","B","C",1000);db.Save(t,"[00:01]literal","本地导入",true,plain:true);var b=db.Find(t)!;Assert.True(b.Plain);Assert.Equal("[00:01]literal",b.Raw);}
     [Fact] public void RevalidatingCachedLyricsUsesPersistedFullTextAndOriginalMetadata()
     {

@@ -4,12 +4,35 @@ public enum PlayState { Closed, Stopped, Paused, Playing }
 public enum PositionQuality { Unavailable, Estimated, Reliable }
 public sealed record Track(string Title, string Artist, string Album, double? DurationMs)
 {
-    public string Fingerprint => string.Join("|", MatchRules.NormalizeTrackKey(Title), MatchRules.NormalizeTrackKey(Artist), MatchRules.NormalizeTrackKey(Album));
+    private string? fingerprint;
+
+    private Track(Track original)
+    {
+        Title = original.Title;
+        Artist = original.Artist;
+        Album = original.Album;
+        DurationMs = original.DurationMs;
+    }
+
+    public string Fingerprint => fingerprint ??= string.Join("|", MatchRules.NormalizeTrackKey(Title), MatchRules.NormalizeTrackKey(Artist), MatchRules.NormalizeTrackKey(Album));
+
+    public bool Equals(Track? other) => other is not null &&
+        (Title, Artist, Album, DurationMs).Equals((other.Title, other.Artist, other.Album, other.DurationMs));
+
+    public override int GetHashCode() => HashCode.Combine(Title, Artist, Album, DurationMs);
 }
 public sealed record PlaybackSnapshot(string SessionId, long Generation, long Revision, Track Track,
     PlayState Status, double? Rate, double? PositionMs, DateTimeOffset? TimelineUtc,
     DateTimeOffset CapturedUtc, long MonotonicTicks, PositionQuality Quality,
-    bool CanPlay = false, bool CanPause = false, bool CanNext = false, bool CanPrevious = false, bool CanSeek = false);
+    bool CanPlay = false, bool CanPause = false, bool CanNext = false, bool CanPrevious = false, bool CanSeek = false)
+{
+    public bool HasSameMediaState(PlaybackSnapshot? other) => other is not null &&
+        (SessionId, Generation, Revision, Track, Status, Rate, PositionMs, TimelineUtc, Quality,
+            CanPlay, CanPause, CanNext, CanPrevious, CanSeek)
+        .Equals((other.SessionId, other.Generation, other.Revision, other.Track, other.Status, other.Rate,
+            other.PositionMs, other.TimelineUtc, other.Quality, other.CanPlay, other.CanPause, other.CanNext,
+            other.CanPrevious, other.CanSeek));
+}
 public sealed record TimedLineGroup(double TimeMs, string[] Lines)
 {
     public string Text => string.Join(Environment.NewLine, Lines);

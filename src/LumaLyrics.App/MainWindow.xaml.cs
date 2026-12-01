@@ -25,6 +25,9 @@ public partial class MainWindow : Window
     System.Drawing.Icon? trayIcon;
     SettingsWindow? settingsWindow;
     LyricsDocument? displayed; int currentIndex=-2; DateTime manualUntil, pausedSince; string? hotkeyError;
+    long lastDisplayedPosSec=long.MinValue,lastDisplayedDurSec=long.MinValue;
+    int lastQualityKind=-1;
+    bool lastMainVisible=true;
     readonly List<TextBlock> lyricBlocks=[];
     readonly List<TextBlock> translationBlocks=[];ChineseTranslation? displayedTranslation;bool displayedTranslationEnabled;
     string displayedChineseScript="original";string[] displayOriginalLines=[],displayTranslationLines=[];
@@ -165,6 +168,8 @@ public partial class MainWindow : Window
     }
     void Update()
     {
+        lastDisplayedDurSec=long.MinValue;
+        lastQualityKind=-1;
         var s=coordinator.Snapshot;
         vm.Title=coordinator.ActiveTrack?.Title is {Length:>0} t?t:UiText.T("等待播放");vm.Artist=s is null?coordinator.ManualTrack is { } mt?UiText.F($"{mt.Artist} · {mt.Album} · 手动浏览"):UiText.T("打开 Apple Music，播放你喜欢的歌"):$"{s.Track.Artist} · {s.Track.Album}";
         vm.Status=s is null?UiText.T("等待 Apple Music"):UiText.F($"已连接 · {(s.Status==PlayState.Playing?UiText.T("正在播放"):s.Status==PlayState.Paused?UiText.T("已暂停"):UiText.T("已停止"))}");
@@ -183,10 +188,12 @@ public partial class MainWindow : Window
         vm.LibraryLabel=coordinator.LibraryStatus.Total>0?UiText.F($"资料库 {coordinator.LibraryStatus.Cached}/{coordinator.LibraryStatus.Total}"):UiText.T("资料库");
         vm.Offset=UiText.F($"歌词偏移 {(coordinator.Binding?.OffsetMs ?? 0)/1000:+0.0;-0.0;0.0} 秒");
         if(!ReferenceEquals(displayed,coordinator.Document) || !ReferenceEquals(displayedTranslation,coordinator.Translation) || displayedTranslationEnabled!=settings.ShowChineseTranslation || displayedChineseScript!=ChineseScriptDisplay.Normalize(settings.ChineseScript))BuildLyrics();
+        if(EmptyState.Visibility==Visibility.Visible)EmptyHint.Text=vm.LyricStatus;
         Tick();
     }
     void BuildLyrics()
     {
+        lastDisplayedPosSec=long.MinValue;
         bool sameDocument=ReferenceEquals(displayed,coordinator.Document);double previousScroll=LyricsScroll.VerticalOffset;var browsingUntil=manualUntil;
         StopLyricScrollAnimation();
         for(int i=0;i<lyricBlocks.Count;i++)ClearLyricRowClocks(lyricBlocks[i],translationBlocks[i]);
@@ -207,7 +214,6 @@ public partial class MainWindow : Window
         overlay.SetInstrumental(instrumental);
         EmptyState.Visibility=empty&&!instrumental?Visibility.Visible:Visibility.Collapsed;
         LyricsScroll.Visibility=instrumental?Visibility.Collapsed:Visibility.Visible;ReturnButton.Visibility=Visibility.Collapsed;
-        EmptyHint.Text=coordinator.Snapshot is null?UiText.T("在 Apple Music 中播放歌曲，或导入本地歌词进行静态浏览。"):DisplayLyricsStatus();
         if(empty)return;
         foreach(var text in displayOriginalLines)
         {
@@ -229,16 +235,40 @@ public partial class MainWindow : Window
     void Tick()
     {
         var s=coordinator.Snapshot; var p=coordinator.Position;
-        static string T(double? ms)=>ms.HasValue?TimeSpan.FromMilliseconds(Math.Max(0,ms.Value)).ToString(ms>=3600000?@"h\:mm\:ss":@"mm\:ss"):"--:--";
-        vm.Time=$"{T(SeekSlider.IsEditing?SeekSlider.Value:seekPending?seekTarget:p)} / {T(s?.Track.DurationMs)}";
-        if(!SeekSlider.IsEditing && !seekPending)
+        bool mainVisible=IsVisible && WindowState!=WindowState.Minimized;
+        if(mainVisible)
         {
-            vm.Position=p ?? 0;
-            // A local edit can leave the OneWay binding's source unchanged (paused
-            // rejection/cancel). Explicitly restore its target in that case.
-            if(SeekSlider.Value!=vm.Position)SeekSlider.GetBindingExpression(System.Windows.Controls.Primitives.RangeBase.ValueProperty)?.UpdateTarget();
+            bool editing=SeekSlider.IsEditing;
+            double? displayPos=editing?SeekSlider.Value:seekPending?seekTarget:p;
+            long posSec=displayPos.HasValue?(long)Math.Floor(Math.Max(0,displayPos.Value)/1000):-1;
+            long durSec=s?.Track.DurationMs is >0 and var duration && double.IsFinite(duration)?(long)Math.Floor(duration/1000):-1;
+            if(editing || !lastMainVisible || posSec!=lastDisplayedPosSec || durSec!=lastDisplayedDurSec)
+            {
+                static string TimeText(long seconds)=>seconds<0?"--:--":TimeSpan.FromSeconds(seconds).ToString(seconds>=3600?@"h\:mm\:ss":@"mm\:ss");
+                vm.Time=$"{TimeText(posSec)} / {TimeText(durSec)}";
+                lastDisplayedPosSec=posSec;
+                lastDisplayedDurSec=durSec;
+            }
+            if(!editing && !seekPending)
+            {
+                double nextPos=p??0;
+                if(!lastMainVisible || s?.Status!=PlayState.Playing || Math.Abs(nextPos-vm.Position)>=100 || nextPos==0)
+                    vm.Position=nextPos;
+                // A canceled local edit may leave the binding target out of sync.
+                if(SeekSlider.Value!=vm.Position)SeekSlider.GetBindingExpression(System.Windows.Controls.Primitives.RangeBase.ValueProperty)?.UpdateTarget();
+            }
+            int qualityKind=s is null?0:p.HasValue?1:2;
+            if(!lastMainVisible || qualityKind!=lastQualityKind)
+            {
+                vm.Quality=qualityKind switch
+                {
+                    0=>UiText.T("尚无播放时间轴"),
+                    1=>UiText.T("GSMTC · 整秒位置插值 · B 级兼容"),
+                    _=>UiText.T("同步受限 · 当前无可信播放位置")
+                };
+                lastQualityKind=qualityKind;
+            }
         }
-        vm.Quality=s is null?UiText.T("尚无播放时间轴"):p.HasValue?UiText.T("GSMTC · 整秒位置插值 · B 级兼容"):UiText.T("同步受限 · 当前无可信播放位置");
         if(s?.Status==PlayState.Paused) { if(pausedSince==DateTime.MinValue)pausedSince=DateTime.UtcNow; }else pausedSince=DateTime.MinValue;
         overlay.SetPauseFade(!overlay.AppearanceEditing && settings.FadeOnPause && pausedSince!=DateTime.MinValue && DateTime.UtcNow-pausedSince>TimeSpan.FromSeconds(10));
         int index=displayed?.IsSynced==true && p.HasValue?displayed.FindIndex(p.Value,coordinator.Binding?.OffsetMs ?? 0,settings.GlobalOffsetMs):-1;
@@ -255,9 +285,9 @@ public partial class MainWindow : Window
         bool translate=settings.ShowChineseTranslation && displayed?.Instrumental!=true && displayed?.IsSynced==true && p.HasValue;
         vm.CurrentTranslation=translate && index>=0?displayTranslationLines[index]:"";
         vm.NextTranslation=translate && index+1<displayTranslationLines.Length?displayTranslationLines[index+1]:"";
-        if(EmptyState.Visibility==Visibility.Visible && displayed?.Instrumental!=true)EmptyHint.Text=DisplayLyricsStatus();
-        var desired=s?.Status==PlayState.Playing && (IsVisible||overlay.IsVisible)?33:500;
+        var desired=s?.Status==PlayState.Playing && (mainVisible||overlay.IsVisible)?33:500;
         if(timer.Interval.TotalMilliseconds!=desired)timer.Interval=TimeSpan.FromMilliseconds(desired);
+        lastMainVisible=mainVisible;
     }
     public static readonly DependencyProperty AnimatedOffsetProperty=DependencyProperty.Register("AnimatedOffset",typeof(double),typeof(MainWindow),new PropertyMetadata(0d,(d,e)=>{var w=(MainWindow)d;w.scrollProgrammatically=true;w.LyricsScroll.ScrollToVerticalOffset((double)e.NewValue);w.scrollProgrammatically=false;}));
     void StyleLyricLines(int oldIndex,int newIndex,bool boundaryTransition=false)

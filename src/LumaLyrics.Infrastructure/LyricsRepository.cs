@@ -81,11 +81,17 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         return c;
     }
     void Execute(string sql, params (string, object?)[] p) { using var c = Command(sql, p); c.ExecuteNonQuery(); }
-    string? FindTrack(Track track)
+    string? FindTrack(Track track)=>FindTrackWithDuration(track)?.Id;
+    (string Id,double? Duration)? FindTrackWithDuration(Track track)
     {
         using var c = Command("SELECT Id, Duration FROM Tracks WHERE Fingerprint=$f", ("$f", track.Fingerprint));
         using var r = c.ExecuteReader();
-        while (r.Read()) if (!track.DurationMs.HasValue || r.IsDBNull(1) || Math.Abs(r.GetDouble(1) - track.DurationMs.Value) <= 5000) return r.GetString(0);
+        while(r.Read())
+        {
+            double? duration=r.IsDBNull(1)?null:r.GetDouble(1);
+            if(!track.DurationMs.HasValue || !duration.HasValue || Math.Abs(duration.Value-track.DurationMs.Value)<=5000)
+                return (r.GetString(0),duration);
+        }
         return null;
     }
     public LyricsBinding? Find(Track track)=>FindCore(track,true);
@@ -93,11 +99,13 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
     LyricsBinding? FindCore(Track track,bool updateDuration)
     {
         track=TrackMetadata.FromAppleSession(track);
-        var id = FindTrack(track);
+        var match=FindTrackWithDuration(track);
         // Keep bindings created by 0.1's combined GSMTC artist field usable.
-        if(id is null)id=FindTrack(track with{Artist=track.Artist+" — "+track.Album,Album=""});
-        if (id is null) return null;
-        if (updateDuration && track.DurationMs.HasValue) Execute("UPDATE Tracks SET Duration=$d WHERE Id=$id", ("$d", track.DurationMs), ("$id", id));
+        match??=FindTrackWithDuration(track with{Artist=track.Artist+" — "+track.Album,Album=""});
+        if(match is not { } found)return null;
+        string id=found.Id;
+        if(updateDuration && track.DurationMs is { } duration && (found.Duration is null || Math.Abs(found.Duration.Value-duration)>0.001))
+            Execute("UPDATE Tracks SET Duration=$d WHERE Id=$id",("$d",duration),("$id",id));
         using var c = Command("SELECT b.Id,b.TrackId,d.Raw,d.Source,b.Manual,COALESCE(o.Offset,0),d.Instrumental,d.Plain,d.ProviderJson FROM TrackLyricsBindings b JOIN LyricsDocuments d ON b.DocumentId=d.Id LEFT JOIN SyncOffsets o ON o.BindingId=b.Id WHERE b.TrackId=$id", ("$id", id));
         using var r = c.ExecuteReader();
         return r.Read() ? new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetBoolean(4), r.GetDouble(5), r.GetBoolean(6), r.GetBoolean(7),r.IsDBNull(8)?null:r.GetString(8)) : null;
@@ -262,18 +270,39 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         if(unchanged){tx.Commit();return;}
 
         Execute("UPDATE LibraryTracks SET Active=0");Execute("DELETE FROM LibraryMembership");
+        using var upsert=Command("""
+            INSERT INTO LibraryTracks(Source,PersistentId,Title,Artist,Album,Duration,Fingerprint,Active)
+            VALUES($s,$id,$t,$ar,$al,$d,$f,1)
+            ON CONFLICT(Source,PersistentId) DO UPDATE SET
+            State=CASE WHEN LibraryTracks.Fingerprint<>excluded.Fingerprint OR ABS(COALESCE(LibraryTracks.Duration,0)-COALESCE(excluded.Duration,0))>5000 THEN 'Pending' ELSE LibraryTracks.State END,
+            RetryUtc=CASE WHEN LibraryTracks.Fingerprint<>excluded.Fingerprint OR ABS(COALESCE(LibraryTracks.Duration,0)-COALESCE(excluded.Duration,0))>5000 THEN NULL ELSE LibraryTracks.RetryUtc END,
+            Title=excluded.Title,Artist=excluded.Artist,Album=excluded.Album,Duration=excluded.Duration,Fingerprint=excluded.Fingerprint,Active=1
+            """,("$s",snapshot.Path));
+        upsert.Transaction=tx;
+        var id=upsert.Parameters.Add("$id",SqliteType.Text);
+        var title=upsert.Parameters.Add("$t",SqliteType.Text);
+        var artist=upsert.Parameters.Add("$ar",SqliteType.Text);
+        var album=upsert.Parameters.Add("$al",SqliteType.Text);
+        var duration=upsert.Parameters.Add("$d",SqliteType.Real);
+        var fingerprint=upsert.Parameters.Add("$f",SqliteType.Text);
+        upsert.Prepare();
+        using var membership=Command("INSERT INTO LibraryMembership(Source,PersistentId) VALUES($s,$id)",("$s",snapshot.Path));
+        membership.Transaction=tx;
+        var memberId=membership.Parameters.Add("$id",SqliteType.Text);
+        membership.Prepare();
         foreach(var item in snapshot.Tracks)
         {
-            token.ThrowIfCancellationRequested();var t=item.Track;
-            Execute("""
-                INSERT INTO LibraryTracks(Source,PersistentId,Title,Artist,Album,Duration,Fingerprint,Active)
-                VALUES($s,$id,$t,$ar,$al,$d,$f,1)
-                ON CONFLICT(Source,PersistentId) DO UPDATE SET
-                State=CASE WHEN LibraryTracks.Fingerprint<>excluded.Fingerprint OR ABS(COALESCE(LibraryTracks.Duration,0)-COALESCE(excluded.Duration,0))>5000 THEN 'Pending' ELSE LibraryTracks.State END,
-                RetryUtc=CASE WHEN LibraryTracks.Fingerprint<>excluded.Fingerprint OR ABS(COALESCE(LibraryTracks.Duration,0)-COALESCE(excluded.Duration,0))>5000 THEN NULL ELSE LibraryTracks.RetryUtc END,
-                Title=excluded.Title,Artist=excluded.Artist,Album=excluded.Album,Duration=excluded.Duration,Fingerprint=excluded.Fingerprint,Active=1
-                """,("$s",snapshot.Path),("$id",item.PersistentId),("$t",t.Title),("$ar",t.Artist),("$al",t.Album),("$d",t.DurationMs),("$f",t.Fingerprint));
-            Execute("INSERT INTO LibraryMembership(Source,PersistentId) VALUES($s,$id)",("$s",snapshot.Path),("$id",item.PersistentId));
+            token.ThrowIfCancellationRequested();
+            var track=item.Track;
+            id.Value=item.PersistentId;
+            title.Value=track.Title;
+            artist.Value=track.Artist;
+            album.Value=track.Album;
+            duration.Value=(object?)track.DurationMs??DBNull.Value;
+            fingerprint.Value=track.Fingerprint;
+            upsert.ExecuteNonQuery();
+            memberId.Value=item.PersistentId;
+            membership.ExecuteNonQuery();
         }
         Execute("""
             INSERT INTO LibrarySyncState(Id,Source,ContentDigest,TrackCount) VALUES(1,$s,$digest,$count)

@@ -41,7 +41,17 @@ internal static class PersonalLibrarySnapshot
             command.CommandText="SELECT t.Title,t.Artist,t.Album,t.Duration,b.Id,b.TrackId,d.Raw,d.Source,b.Manual,COALESCE(o.Offset,0),d.Instrumental,d.Plain,d.ProviderJson FROM Tracks t JOIN TrackLyricsBindings b ON b.TrackId=t.Id JOIN LyricsDocuments d ON d.Id=b.DocumentId LEFT JOIN SyncOffsets o ON o.BindingId=b.Id ORDER BY b.Manual DESC,b.Id";
             using var bound=command.ExecuteReader();while(bound.Read())bindings.Add(new(ReadTrack(bound,0),new(Text(bound,4),Text(bound,5),Text(bound,6),Text(bound,7),bound.GetBoolean(8),bound.GetDouble(9),bound.GetBoolean(10),bound.GetBoolean(11),bound.IsDBNull(12)?null:bound.GetString(12))));
         }
-        foreach(var bound in bindings)if(!rows.Any(r=>Matches(r.Track,bound.Track)))rows.Add(new("local-binding",bound.Binding.TrackId,bound.Track));
+        var rowsByFingerprint=rows.GroupBy(row=>row.Track.Fingerprint).ToDictionary(group=>group.Key,group=>group.ToList());
+        var bindingsByFingerprint=bindings.GroupBy(bound=>bound.Track.Fingerprint).ToDictionary(group=>group.Key,group=>group.ToList());
+        foreach(var bound in bindings)
+        {
+            string fingerprint=bound.Track.Fingerprint;
+            if(!rowsByFingerprint.TryGetValue(fingerprint,out var bucket))rowsByFingerprint[fingerprint]=bucket=[];
+            if(bucket.Any(existing=>Matches(existing.Track,bound.Track)))continue;
+            var row=new LibraryRow("local-binding",bound.Binding.TrackId,bound.Track);
+            rows.Add(row);
+            bucket.Add(row);
+        }
         var artDb=Path.Combine(state,"artwork.db");
         if(File.Exists(Path.Combine(dataRoot,"artwork.db")))
         {
@@ -84,7 +94,9 @@ internal static class PersonalLibrarySnapshot
         int count=0;
         foreach(var row in rows)
         {
-            token.ThrowIfCancellationRequested();var bound=bindings.FirstOrDefault(b=>Matches(b.Track,row.Track))?.Binding;
+            token.ThrowIfCancellationRequested();
+            var bound=bindingsByFingerprint.TryGetValue(row.Track.Fingerprint,out var bucket)
+                ?bucket.FirstOrDefault(b=>Matches(b.Track,row.Track))?.Binding:null;
             string id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.Source+"\0"+row.PersistentId))).ToLowerInvariant()[..24];
             bool ready=bound is not null && (bound.Manual || bound.StaticFallback || LibraryPrefetcher.QualityOf(bound,row.Track));
             string kind=bound is null?"Missing":!ready?"NeedsReview":bound.Instrumental?"Instrumental":bound.Manual?"Manual":bound.StaticFallback?"Static":"Synced";

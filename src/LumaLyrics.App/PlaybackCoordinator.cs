@@ -1,9 +1,11 @@
 using System.Windows.Threading;
 using System.IO;
 using System.Net.Http;
+using System.Text.Json;
 using LumaLyrics.Core;
 using LumaLyrics.Infrastructure;
 using LumaLyrics.Windows;
+using Microsoft.Data.Sqlite;
 namespace LumaLyrics.App;
 
 public sealed partial class PlaybackCoordinator : IAsyncDisposable
@@ -14,12 +16,13 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     readonly AppleOriginalLyricsReader appleOriginals=new();
     readonly LyricsRepository repository; readonly PlaybackClock clock = new();
     CancellationTokenSource? lookup; readonly RequestVersion requests=new(); bool disposed;
-    readonly CancellationTokenSource lifetime=new();CancellationTokenSource? libraryCancellation;Task? libraryTask,libraryMonitor;
+    readonly CancellationTokenSource lifetime=new();CancellationTokenSource? libraryCancellation;volatile Task? libraryTask;Task? libraryMonitor;
     Task? workspaceSuspendedPrefetch;
     internal ILyricsProvider? LibraryPrefetchProvider {get;set;}
-    CancellationTokenSource? artworkCancellation;Task? artworkTask;
+    CancellationTokenSource? artworkCancellation;volatile Task? artworkTask;
     volatile bool foregroundLookupActive;
     DateTimeOffset nextLookupRetry;
+    readonly DispatcherTimer lookupRetry;
     long artworkRequestVersion;
     public LibraryProgress LibraryStatus {get;private set;}=new(0,0,0,0,false,"等待扫描本机 Apple Music 资料库");
     public ArtworkProgress ArtworkStatus {get;private set;}=new(0,0,0,0,0,false,"等待扫描封面");
@@ -43,6 +46,8 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     internal PlaybackCoordinator(Dispatcher dispatcher, SettingsStore store, AppSettings settings,ILyricsProvider? manualProvider)
     {
         this.dispatcher = dispatcher; this.store = store; Settings = settings;
+        lookupRetry=new(DispatcherPriority.Background,dispatcher){Interval=TimeSpan.FromMinutes(1)};
+        lookupRetry.Tick+=(_,_)=>RetryLookupIfDue();
         provider = new(log:store.Logger);
         this.manualProvider=manualProvider??provider;
         repository = new(Path.Combine(store.Root,"lyrics.db")); Source = new(settings.PreferredSession);
@@ -56,24 +61,20 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     {
         try{await Source.StartAsync();}catch(Exception e){store.Logger.Error("Playback","Could not connect to media sessions",e);LyricsStatus="播放连接暂不可用，资料库仍可后台预缓存";Updated?.Invoke();}
         if(Settings.OnlineLookup&&Settings.AutoPrefetchLibrary)File.Delete(LibraryPrefetcher.PausePath(Path.Combine(store.Root,"lyrics.db")));StartLibraryPrefetch();
-        libraryMonitor=Task.Run(async()=>
-        {
-            try
-            {
-                var nextScan=DateTimeOffset.UtcNow.AddMinutes(5);using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
-                while(await timer.WaitForNextTickAsync(lifetime.Token))await dispatcher.InvokeAsync(()=>
-                {
-                    RefreshExternalProgress();if(DateTimeOffset.UtcNow>=nextScan){nextScan=DateTimeOffset.UtcNow.AddMinutes(5);StartLibraryPrefetch();}
-                });
-            }
-            catch(OperationCanceledException){}
-        },lifetime.Token);
+        var token=lifetime.Token;
+        libraryMonitor=Task.Run(()=>MonitorLibraryAsync(token),token);
     }
-    public void StartLibraryPrefetch()
+    public void StartLibraryPrefetch()=>StartLibraryPrefetch(notify:true);
+    void StartLibraryPrefetch(bool notify)
     {
         if(disposed||!Settings.OnlineLookup||!Settings.AutoPrefetchLibrary)return;
         var path=Settings.LibraryPath??AppleMusicLibraryReader.Discover();
-        if(path is null){LibraryStatus=new(0,0,0,0,false,"未找到本机资料库，可在资料库窗口选择 Library.musicdb");Updated?.Invoke();return;}
+        if(path is null)
+        {
+            var unavailable=new LibraryProgress(0,0,0,0,false,"未找到本机资料库，可在资料库窗口选择 Library.musicdb");
+            if(LibraryStatus!=unavailable){LibraryStatus=unavailable;if(notify)Updated?.Invoke();}
+            return;
+        }
         if(!WorkspaceBusy && libraryTask is not {IsCompleted:false})StartLyricsPrefetch(path);
         if(artworkTask is not {IsCompleted:false})StartArtworkPrefetch(path);
     }
@@ -131,25 +132,140 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
             catch(Exception e){if(!disposed)_=dispatcher.BeginInvoke(()=>{ArtworkStatus=ArtworkStatus with{Running=false,Message="封面扫描失败："+e.Message};Updated?.Invoke();});}
         },token);
     }
-    void RefreshExternalProgress()
+    readonly record struct FileStamp(bool Exists,long Length,long LastWriteUtcTicks)
     {
-        if(disposed)return;
+        internal static FileStamp Read(string path)
+        {
+            var info=new FileInfo(path);
+            return info.Exists?new(true,info.Length,info.LastWriteTimeUtc.Ticks):default;
+        }
+    }
+    readonly record struct DatabaseStamp(FileStamp Main,FileStamp Wal)
+    {
+        internal static DatabaseStamp Read(string path,string wal)=>new(FileStamp.Read(path),FileStamp.Read(wal));
+    }
+    sealed class ProgressFile<T>(string path,Func<bool> isRunning,Func<T,bool,T> setRunning) where T:class
+    {
+        (FileStamp File,bool Running)? observed;
+        internal T? Value {get;private set;}
+        internal bool Running {get;private set;}
+
+        internal bool Poll()
+        {
+            try
+            {
+                var stamp=(File:FileStamp.Read(path),Running:isRunning());
+                if(observed==stamp)return false;
+                T? value=null;
+                if(stamp.File.Exists)
+                {
+                    using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                    try{value=JsonSerializer.Deserialize<T>(stream);}
+                    catch(JsonException){value=Value;}
+                }
+                if(value is not null)value=setRunning(value,stamp.Running);
+                bool changed=!EqualityComparer<T>.Default.Equals(Value,value) || Running!=stamp.Running;
+                observed=stamp;
+                Value=value;
+                Running=stamp.Running;
+                return changed;
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}
+        }
+    }
+    async Task MonitorLibraryAsync(CancellationToken token)
+    {
+        string root=store.Root;
+        string lyricsPath=Path.Combine(root,"lyrics.db"), lyricsWal=lyricsPath+"-wal";
+        string translationsPath=Path.Combine(root,"translations.db"), translationsWal=translationsPath+"-wal";
+        var library=new ProgressFile<LibraryProgress>(LibraryPrefetcher.ProgressPath(lyricsPath),
+            ()=>LibraryPrefetcher.IsRunning(lyricsPath),(value,running)=>value with{Running=running});
+        var artwork=new ProgressFile<ArtworkProgress>(LibraryArtworkImporter.ProgressPath(root),
+            ()=>LibraryArtworkImporter.IsRunning(root),(value,running)=>value with{Running=running});
+        var translation=new ProgressFile<TranslationProgress>(TranslationPreparation.ProgressPath(root),
+            ()=>TranslationPreparation.IsRunning(root),(value,running)=>value with{Running=running});
+        DatabaseStamp? lastLyrics=null,lastTranslations=null,lastTranslationSummary=null;
+        TranslationProgress? lastSummary=null;
+        bool summaryDirty=false;
+        long nextScan=Environment.TickCount64+(long)TimeSpan.FromMinutes(5).TotalMilliseconds;
+        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
         try
         {
-            var path=LibraryPrefetcher.ProgressPath(Path.Combine(store.Root,"lyrics.db"));if(!WorkspaceBusy && libraryTask is not {IsCompleted:false} && File.Exists(path))LibraryStatus=(System.Text.Json.JsonSerializer.Deserialize<LibraryProgress>(File.ReadAllText(path))??LibraryStatus) with{Running=LibraryPrefetcher.IsRunning(Path.Combine(store.Root,"lyrics.db"))};
-            path=LibraryArtworkImporter.ProgressPath(store.Root);if(artworkTask is not {IsCompleted:false} && File.Exists(path))ArtworkStatus=(System.Text.Json.JsonSerializer.Deserialize<ArtworkProgress>(File.ReadAllText(path))??ArtworkStatus) with{Running=LibraryArtworkImporter.IsRunning(store.Root)};
-            RefreshTranslationProgress();
-            RefreshCachedOriginal();
-            RefreshTranslation();
-            Updated?.Invoke();
+            while(await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                var libraryWorker=libraryTask;
+                var artworkWorker=artworkTask;
+                var translationWorker=translationTask;
+                var workspaceWorker=workspaceOperation;
+                bool workspaceIdle=workspaceWorker is not {IsCompleted:false};
+                bool libraryChanged=workspaceIdle && libraryWorker is not {IsCompleted:false} && library.Poll();
+                bool artworkChanged=workspaceIdle && artworkWorker is not {IsCompleted:false} && artwork.Poll();
+                var lyricsStamp=DatabaseStamp.Read(lyricsPath,lyricsWal);
+                var translationsStamp=DatabaseStamp.Read(translationsPath,translationsWal);
+                bool lyricsChanged=lastLyrics!=lyricsStamp,translationsChanged=lastTranslations!=translationsStamp;
+                TranslationProgress? summary=null;
+                if(translationWorker is not {IsCompleted:false})
+                {
+                    summaryDirty|=translation.Poll();
+                    if(summaryDirty || lastTranslationSummary!=translationsStamp)
+                    {
+                        try
+                        {
+                            var current=ReadTranslationSummary(root,translation.Value?.Message??"",translation.Running);
+                            if(current!=lastSummary)summary=current;
+                            lastSummary=current;
+                            lastTranslationSummary=translationsStamp;
+                            summaryDirty=false;
+                        }
+                        catch(Exception e) when(e is IOException or UnauthorizedAccessException or InvalidDataException or SqliteException)
+                        {
+                            // Keep the previous summary and retry after a transient read failure.
+                        }
+                    }
+                }
+                long now=Environment.TickCount64;
+                bool scan=now>=nextScan;
+                if(!libraryChanged && !artworkChanged && summary is null && !lyricsChanged && !translationsChanged && !scan)continue;
+                bool lyricsRead=await dispatcher.InvokeAsync(()=>disposed ||
+                    RefreshExternalProgress(
+                        libraryChanged && workspaceOperation==workspaceWorker && libraryTask==libraryWorker
+                            ?(library.Value,library.Running):null,
+                        artworkChanged && workspaceOperation==workspaceWorker && artworkTask==artworkWorker
+                            ?(artwork.Value,artwork.Running):null,
+                        translationTask==translationWorker?summary:null,
+                        lyricsChanged,translationsChanged,scan),
+                    DispatcherPriority.Background,token).Task.ConfigureAwait(false);
+                if(lyricsRead)lastLyrics=lyricsStamp;
+                lastTranslations=translationsStamp;
+                if(scan)nextScan=now+(long)TimeSpan.FromMinutes(5).TotalMilliseconds;
+            }
         }
-        catch(IOException){}catch(System.Text.Json.JsonException){}
+        catch(OperationCanceledException) when(token.IsCancellationRequested || dispatcher.HasShutdownStarted){}
     }
-    void RefreshCachedOriginal()
+    bool RefreshExternalProgress((LibraryProgress? Value,bool Running)? library,
+        (ArtworkProgress? Value,bool Running)? artwork,TranslationProgress? progress,
+        bool lyricsChanged,bool translationsChanged,bool scan)
+    {
+        var before=(LibraryStatus,ArtworkStatus,TranslationProgress,Binding,Translation);
+        if(library is {} lyrics)LibraryStatus=lyrics.Value??LibraryStatus with{Running=lyrics.Running};
+        if(artwork is {} images)ArtworkStatus=images.Value??ArtworkStatus with{Running=images.Running};
+        if(progress is not null)TranslationProgress=progress;
+        bool lyricsRead=true;
+        if(lyricsChanged)
+        {
+            try{RefreshCachedOriginal(notify:false);}
+            catch(Exception e) when(e is IOException or SqliteException){lyricsRead=false;}
+        }
+        if(translationsChanged && ReferenceEquals(before.Binding,Binding))RefreshTranslation();
+        if(scan)StartLibraryPrefetch(notify:false);
+        if(before!=(LibraryStatus,ArtworkStatus,TranslationProgress,Binding,Translation))Updated?.Invoke();
+        return lyricsRead;
+    }
+    void RefreshCachedOriginal(bool notify=true)
     {
         if((Binding is null || Binding.StaticFallback) && ActiveTrack is {} active
             && repository.FindReadOnly(active) is {} imported && imported.Id!=Binding?.Id
-            && (imported.Manual || imported.StaticFallback || LibraryPrefetcher.QualityOf(imported,active)))Apply(imported);
+            && (imported.Manual || imported.StaticFallback || LibraryPrefetcher.QualityOf(imported,active)))Apply(imported,notify);
     }
     public void PauseLibraryPrefetch(){File.WriteAllText(LibraryPrefetcher.PausePath(Path.Combine(store.Root,"lyrics.db")),"");libraryCancellation?.Cancel();artworkCancellation?.Cancel();}
     public async Task ResumeLibraryPrefetchAsync(bool retryDeferred=false)
@@ -180,8 +296,18 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
             if (s is not null) { _ = LookupAsync(false); _ = LoadArtworkAsync(s); }
         }
         else if (durationArrived && s is not null && Binding is null) _ = LookupAsync(false);
-        else if(s is not null && (Binding is null || Binding.StaticFallback) && Settings.OnlineLookup && !foregroundLookupActive && DateTimeOffset.UtcNow>=nextLookupRetry)_=LookupAsync(false);
+        else RetryLookupIfDue();
         Updated?.Invoke();
+    }
+    void RetryLookupIfDue()
+    {
+        if(disposed || Snapshot is null || Binding is {StaticFallback:false} || !Settings.OnlineLookup)
+        {
+            lookupRetry.Stop();
+            return;
+        }
+        if(!foregroundLookupActive && DateTimeOffset.UtcNow>=nextLookupRetry)_=LookupAsync(false);
+        else lookupRetry.Start();
     }
     async Task LoadArtworkAsync(PlaybackSnapshot expected)
     {
@@ -245,6 +371,8 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     public async Task LookupAsync(bool force)
     {
         nextLookupRetry=DateTimeOffset.UtcNow.AddMinutes(1);
+        lookupRetry.Stop();
+        if(!disposed && Settings.OnlineLookup && Snapshot is not null)lookupRetry.Start();
         foregroundLookupActive=false;
         lookup?.Cancel(); lookup?.Dispose(); lookup = new(); var token = lookup.Token;
         var serial = requests.Next(); var s = Snapshot;
@@ -308,14 +436,14 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
         if(Binding?.StaticFallback!=true)LyricsStatus=reason;
         Updated?.Invoke();
     }
-    void Apply(LyricsBinding binding)
+    void Apply(LyricsBinding binding,bool notify=true)
     {
         InvalidateWorkspace();
         if((binding.StaticFallback || Binding?.StaticFallback==true) && binding.Id!=Binding?.Id)WorkspaceResultsRevision++;
         Binding = binding; Document = parser.Parse(binding.Raw,binding.Plain) with { Instrumental = binding.Instrumental };
         RefreshTranslation();
         LyricsStatus = binding.Instrumental ? "纯音乐" : $"{(Document.IsSynced ? "逐行歌词" : "静态歌词")} · {binding.DisplaySource}{(binding.Manual ? " · 已锁定绑定" : "")}";
-        Updated?.Invoke();
+        if(notify)Updated?.Invoke();
     }
     public void Import(Track target, string raw, string source, bool plain)
     {
@@ -373,6 +501,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
         if(!Settings.OnlineLookup){lookup?.Cancel();requests.Next();foregroundLookupActive=false;if(Binding is null)LyricsStatus="联网查词已关闭，可导入本地歌词";}
         if(!Settings.OnlineLookup){PauseTranslationPreparation();PauseWorkspace();}
         if(!Settings.OnlineLookup||!Settings.AutoPrefetchLibrary)PauseLibraryPrefetch();else _=ResumeLibraryPrefetchAsync();
+        RetryLookupIfDue();
         Updated?.Invoke();
     }
     public async Task ReconnectAsync()
@@ -384,7 +513,7 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     public void Resume() => _ = ReconnectAsync();
     public async ValueTask DisposeAsync()
     {
-        disposed=true;lookup?.Cancel();PauseLibraryPrefetch();translationCancellation?.Cancel();lifetime.Cancel();await StopOfflineAsync();await Source.DisposeAsync();
+        disposed=true;lookupRetry.Stop();lookup?.Cancel();PauseLibraryPrefetch();translationCancellation?.Cancel();lifetime.Cancel();await StopOfflineAsync();await Source.DisposeAsync();
         if(libraryTask is not null){try{await libraryTask;}catch(OperationCanceledException){}}
         if(artworkTask is not null){try{await artworkTask;}catch(OperationCanceledException){}}
         if(libraryMonitor is not null){try{await libraryMonitor;}catch(OperationCanceledException){}}

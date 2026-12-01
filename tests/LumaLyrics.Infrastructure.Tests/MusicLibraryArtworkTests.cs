@@ -34,6 +34,27 @@ public sealed class MusicLibraryArtworkTests:IDisposable
         File.WriteAllBytes(path,png.Concat(new byte[]{1}).ToArray());Assert.Empty(resolver.Load(Snapshot(),sources));
         File.Delete(path);Assert.Empty(resolver.Load(Snapshot(),sources));
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatedLoadsRejectReplacementAtTheSamePath(bool keepLength)
+    {
+        var source=Source();
+        string path=Save(source,"new");
+        var resolver=new MusicLibraryArtworkCatalog(root);
+        var sources=new Dictionary<string,AppleArtworkSource>{{"new",source}};
+        var snapshot=Snapshot();
+        for(int i=0;i<3;i++)
+            Assert.Equal(path,Assert.Single(resolver.Load(snapshot,sources)).Value);
+
+        var originalWriteTime=File.GetLastWriteTimeUtc(path);
+        byte[] changed=keepLength?(byte[])png.Clone():[..png,1];
+        if(keepLength)changed[^1]^=1;
+        File.WriteAllBytes(path,changed);
+        File.SetLastWriteTimeUtc(path,keepLength?originalWriteTime.AddSeconds(5):originalWriteTime);
+
+        Assert.Empty(resolver.Load(snapshot,sources));
+    }
     [Fact] public void NativeLocalImageWorksWithoutPersonalDatabase()
     {
         Directory.CreateDirectory(root);string path=Path.Combine(root,"native.png");File.WriteAllBytes(path,png);

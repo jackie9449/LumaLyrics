@@ -53,7 +53,11 @@ internal sealed class PlaybackQueueSidebar:IDisposable
     }
     internal void ObserveArtwork(ArtworkProgress progress)
     {
-        if(disposed || artwork==progress)return;bool changed=artwork is not null;artwork=progress;
+        if(disposed)return;
+        var previous=artwork;
+        artwork=progress;
+        if(previous is not null && (previous.Total,previous.Cached,previous.HighResolution,previous.Running)==(progress.Total,progress.Cached,progress.HighResolution,progress.Running))return;
+        bool changed=previous is not null;
         if(changed){artworkRevision++;if(ActiveRefresh?.IsCompleted!=false)Schedule(TimeSpan.FromSeconds(1));}
     }
     internal Task RefreshAsync(bool restart=false)

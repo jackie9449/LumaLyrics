@@ -21,21 +21,24 @@ public sealed class MusicLibraryArtworkCatalog(string root)
             cmd.CommandText="SELECT Source,PersistentId,ImageKey FROM LibraryArtwork WHERE Active=1";
             using(var rows=cmd.ExecuteReader())while(rows.Read()){token.ThrowIfCancellationRequested();saved[rows.GetString(0)+"\0"+rows.GetString(1)]=rows.GetString(2);}
         }
-        var verified=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
         string? Verify(string path,ImageRecord? expected)
         {
-            token.ThrowIfCancellationRequested();if(verified.TryGetValue(path,out var cached))return cached;
-            string? result=null;
+            token.ThrowIfCancellationRequested();
             try
             {
-                if(File.Exists(path) && new FileInfo(path).Length<=ImageDimensions.MaximumBytes)
-                {
-                    var bytes=File.ReadAllBytes(path);token.ThrowIfCancellationRequested();var size=ImageDimensions.Read(bytes);
-                    if(expected is null || size==(expected.Width,expected.Height) && Convert.ToHexString(SHA256.HashData(bytes)).Equals(expected.Hash,StringComparison.OrdinalIgnoreCase))result=path;
-                }
+                var info=new FileInfo(path);
+                if(!info.Exists || info.Length>ImageDimensions.MaximumBytes)return null;
+                var (hash,width,height)=(expected?.Hash,expected?.Width??0,expected?.Height??0);
+                if(VerifiedImageCache.IsVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,hash,width,height))return path;
+
+                var bytes=File.ReadAllBytes(path);token.ThrowIfCancellationRequested();
+                var size=ImageDimensions.Read(bytes);
+                if(expected is not null && (size!=(width,height) || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash,StringComparison.OrdinalIgnoreCase)))return null;
+                VerifiedImageCache.MarkVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,hash,width,height);
+                return path;
             }
-            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException){}
-            verified[path]=result;return result;
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException){}
+            return null;
         }
         string? Cached(string key)=>key.Length==64 && key.All(Uri.IsHexDigit) && images.TryGetValue(key,out var image)?Verify(Path.Combine(root,"cache","artwork",key+".img"),image):null;
         var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);

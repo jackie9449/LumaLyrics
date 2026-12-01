@@ -52,10 +52,16 @@ public partial class OverlaySurface : UserControl
         ReplaceLine(NextChinese,OutgoingNextChinese,showNextChinese?NextTranslation??"":"",appearance.NextOpacity*.85,motion && appearance.TwoLines);
         foreach(var line in new[]{CurrentLine,NextLine,OutgoingCurrent,OutgoingNext})
         {
-            string family=LyricFontRenderer.Apply(line,appearance,PreviewLanguage);if(ReferenceEquals(line,CurrentLine))renderedFont=family+", Global User Interface";
+            bool current=ReferenceEquals(line,CurrentLine);
+            if(!current && line.Text.Length==0 && line.Inlines.Count==0)continue;
+            string family=LyricFontRenderer.Apply(line,appearance,PreviewLanguage);
+            if(current)renderedFont=family+", Global User Interface";
         }
         foreach(var line in new[]{CurrentChinese,NextChinese,OutgoingCurrentChinese,OutgoingNextChinese})
+        {
+            if(line.Text.Length==0 && line.Inlines.Count==0)continue;
             LyricFontRenderer.Apply(line,appearance,LyricFontRenderer.ChineseLanguage(line.Text,appearance.FontLanguage));
+        }
     }
     void ReplaceLine(TextBlock incoming,TextBlock outgoing,string text,double opacity,bool animate)
     {

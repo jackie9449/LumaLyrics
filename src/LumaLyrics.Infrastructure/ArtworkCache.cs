@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using LumaLyrics.Core;
@@ -16,18 +17,33 @@ public sealed record ArtworkQueueItem(string Source,string PersistentId,Track Tr
 /// <summary>All paths and metadata in this database belong to LumaLyrics, not Apple Music.</summary>
 public sealed class ArtworkCache : IDisposable
 {
+    static readonly ConcurrentDictionary<string, byte> initialized = new(StringComparer.OrdinalIgnoreCase);
+    static readonly object initializationGate = new();
     readonly SqliteConnection db;readonly string directory;
     public ArtworkCache(string root)
     {
         Directory.CreateDirectory(root);directory=Path.Combine(root,"cache","artwork");Directory.CreateDirectory(directory);
-        db=new(new SqliteConnectionStringBuilder{DataSource=Path.Combine(root,"artwork.db")}.ToString());db.Open();
-        Execute("""
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS ArtworkImages(ImageKey TEXT PRIMARY KEY,Width INTEGER,Height INTEGER,Hash TEXT,SourceUrl TEXT);
-            CREATE TABLE IF NOT EXISTS LibraryArtwork(Source TEXT,PersistentId TEXT,Fingerprint TEXT,Title TEXT,Artist TEXT,Album TEXT,Duration REAL,ImageKey TEXT,RemoteUrl TEXT,LocalPath TEXT,State TEXT,Detail TEXT,RetryUtc TEXT,Active INTEGER,PRIMARY KEY(Source,PersistentId));
-            CREATE INDEX IF NOT EXISTS IX_Artwork_Fingerprint ON LibraryArtwork(Fingerprint,Active);
-            CREATE INDEX IF NOT EXISTS IX_Artwork_ImageKey ON LibraryArtwork(ImageKey);
-            """);
+        string dbPath=Path.GetFullPath(Path.Combine(root,"artwork.db"));
+        db=new(new SqliteConnectionStringBuilder{DataSource=dbPath}.ToString());
+        try
+        {
+            lock(initializationGate)
+            {
+                var info=new FileInfo(dbPath);
+                bool needsInitialization=!initialized.ContainsKey(dbPath) || !info.Exists || info.Length==0;
+                db.Open();
+                if(!needsInitialization)return;
+                Execute("""
+                    PRAGMA journal_mode=WAL;
+                    CREATE TABLE IF NOT EXISTS ArtworkImages(ImageKey TEXT PRIMARY KEY,Width INTEGER,Height INTEGER,Hash TEXT,SourceUrl TEXT);
+                    CREATE TABLE IF NOT EXISTS LibraryArtwork(Source TEXT,PersistentId TEXT,Fingerprint TEXT,Title TEXT,Artist TEXT,Album TEXT,Duration REAL,ImageKey TEXT,RemoteUrl TEXT,LocalPath TEXT,State TEXT,Detail TEXT,RetryUtc TEXT,Active INTEGER,PRIMARY KEY(Source,PersistentId));
+                    CREATE INDEX IF NOT EXISTS IX_Artwork_Fingerprint ON LibraryArtwork(Fingerprint,Active);
+                    CREATE INDEX IF NOT EXISTS IX_Artwork_ImageKey ON LibraryArtwork(ImageKey);
+                    """);
+                initialized[dbPath]=1;
+            }
+        }
+        catch{db.Dispose();throw;}
     }
     SqliteCommand Command(string sql,params (string,object?)[] parameters)
     {var c=db.CreateCommand();c.CommandText=sql;foreach(var (name,value) in parameters)c.Parameters.AddWithValue(name,value??DBNull.Value);return c;}
@@ -44,20 +60,42 @@ public sealed class ArtworkCache : IDisposable
             .GroupBy(t=>MatchRules.Normalize(t.Track.Artist)+"|"+MatchRules.Normalize(t.Track.Album))
             .ToDictionary(g=>g.Key,g=>g.Select(t=>sources[t.PersistentId]).DistinctBy(s=>s.RemoteUri?.AbsoluteUri??s.ArtworkId).ToArray());
         using var tx=db.BeginTransaction();Execute("UPDATE LibraryArtwork SET Active=0");
+        using var upsert=Command("""
+            INSERT INTO LibraryArtwork(Source,PersistentId,Fingerprint,Title,Artist,Album,Duration,ImageKey,RemoteUrl,LocalPath,State,Active)
+            VALUES($s,$id,$f,$t,$ar,$al,$d,$key,$url,$local,'Pending',1)
+            ON CONFLICT(Source,PersistentId) DO UPDATE SET
+            State=CASE WHEN LibraryArtwork.ImageKey<>excluded.ImageKey OR LibraryArtwork.Fingerprint<>excluded.Fingerprint THEN 'Pending' ELSE LibraryArtwork.State END,
+            RetryUtc=CASE WHEN LibraryArtwork.ImageKey<>excluded.ImageKey OR LibraryArtwork.Fingerprint<>excluded.Fingerprint THEN NULL ELSE LibraryArtwork.RetryUtc END,
+            Fingerprint=excluded.Fingerprint,Title=excluded.Title,Artist=excluded.Artist,Album=excluded.Album,Duration=excluded.Duration,ImageKey=excluded.ImageKey,RemoteUrl=excluded.RemoteUrl,LocalPath=excluded.LocalPath,Active=1
+            """);
+        upsert.Transaction=tx;
+        upsert.Parameters.AddWithValue("$s",snapshot.Path);
+        var id=upsert.Parameters.Add("$id",SqliteType.Text);
+        var fingerprint=upsert.Parameters.Add("$f",SqliteType.Text);
+        var title=upsert.Parameters.Add("$t",SqliteType.Text);
+        var artist=upsert.Parameters.Add("$ar",SqliteType.Text);
+        var album=upsert.Parameters.Add("$al",SqliteType.Text);
+        var duration=upsert.Parameters.Add("$d",SqliteType.Real);
+        var imageKey=upsert.Parameters.Add("$key",SqliteType.Text);
+        var url=upsert.Parameters.Add("$url",SqliteType.Text);
+        var local=upsert.Parameters.Add("$local",SqliteType.Text);
+        upsert.Prepare();
         foreach(var item in snapshot.Tracks)
         {
             sources.TryGetValue(item.PersistentId,out var source);var track=item.Track;
             if(source is null && item.AlbumPersistentId is { } albumId && sources.TryGetValue(albumId,out var albumSource) && albumSource.SourceKind==45)source=albumSource;
             if(source is null && track.Artist.Length>0 && track.Album.Length>0 && albums.TryGetValue(MatchRules.Normalize(track.Artist)+"|"+MatchRules.Normalize(track.Album),out var candidates) && candidates.Length==1)source=candidates[0];
             string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source?.RemoteUri?.AbsoluteUri??source?.LocalPath??"missing:"+snapshot.Path+":"+item.PersistentId)));
-            Execute("""
-                INSERT INTO LibraryArtwork(Source,PersistentId,Fingerprint,Title,Artist,Album,Duration,ImageKey,RemoteUrl,LocalPath,State,Active)
-                VALUES($s,$id,$f,$t,$ar,$al,$d,$key,$url,$local,'Pending',1)
-                ON CONFLICT(Source,PersistentId) DO UPDATE SET
-                State=CASE WHEN LibraryArtwork.ImageKey<>excluded.ImageKey OR LibraryArtwork.Fingerprint<>excluded.Fingerprint THEN 'Pending' ELSE LibraryArtwork.State END,
-                RetryUtc=CASE WHEN LibraryArtwork.ImageKey<>excluded.ImageKey OR LibraryArtwork.Fingerprint<>excluded.Fingerprint THEN NULL ELSE LibraryArtwork.RetryUtc END,
-                Fingerprint=excluded.Fingerprint,Title=excluded.Title,Artist=excluded.Artist,Album=excluded.Album,Duration=excluded.Duration,ImageKey=excluded.ImageKey,RemoteUrl=excluded.RemoteUrl,LocalPath=excluded.LocalPath,Active=1
-                """,("$s",snapshot.Path),("$id",item.PersistentId),("$f",track.Fingerprint),("$t",track.Title),("$ar",track.Artist),("$al",track.Album),("$d",track.DurationMs),("$key",key),("$url",source?.RemoteUri?.AbsoluteUri),("$local",source?.LocalPath));
+            id.Value=item.PersistentId;
+            fingerprint.Value=track.Fingerprint;
+            title.Value=track.Title;
+            artist.Value=track.Artist;
+            album.Value=track.Album;
+            duration.Value=(object?)track.DurationMs??DBNull.Value;
+            imageKey.Value=key;
+            url.Value=(object?)source?.RemoteUri?.AbsoluteUri??DBNull.Value;
+            local.Value=(object?)source?.LocalPath??DBNull.Value;
+            upsert.ExecuteNonQuery();
         }
         tx.Commit();
         var missing=new List<string>();using(var c=Command("SELECT ImageKey FROM ArtworkImages")){using var r=c.ExecuteReader();while(r.Read()){var key=r.GetString(0);if(!File.Exists(ImagePath(key)))missing.Add(key);}}
@@ -92,18 +130,40 @@ public sealed class ArtworkCache : IDisposable
         using var c=Command("SELECT Width,Height,Hash,SourceUrl FROM ArtworkImages WHERE ImageKey=$key",("$key",key));using var r=c.ExecuteReader();if(!r.Read())return null;
         try
         {
-            var path=ImagePath(key);if(!File.Exists(path) || new FileInfo(path).Length>ImageDimensions.MaximumBytes)return null;
-            var bytes=File.ReadAllBytes(path);var size=ImageDimensions.Read(bytes);
-            if(Convert.ToHexString(SHA256.HashData(bytes))!=r.GetString(2) || size!=(r.GetInt32(0),r.GetInt32(1)))return null;
-            return new(bytes,size.Width,size.Height,r.IsDBNull(3)?null:r.GetString(3));
+            var (width,height,expectedHash,sourceUrl)=(r.GetInt32(0),r.GetInt32(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3));
+            var path=ImagePath(key);
+            var info=new FileInfo(path);
+            if(!info.Exists || info.Length>ImageDimensions.MaximumBytes)return null;
+            long length=info.Length,lastWrite=info.LastWriteTimeUtc.Ticks;
+            bool verified=VerifiedImageCache.IsVerified(info.FullName,length,lastWrite,expectedHash,width,height);
+            var bytes=File.ReadAllBytes(path);
+            if(verified)
+            {
+                info.Refresh();
+                if(info.Exists && bytes.LongLength==length && info.Length==length && info.LastWriteTimeUtc.Ticks==lastWrite)
+                    return new(bytes,width,height,sourceUrl);
+            }
+            if(ImageDimensions.Read(bytes)!=(width,height) || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(expectedHash,StringComparison.OrdinalIgnoreCase))return null;
+            if(!verified)VerifiedImageCache.MarkVerified(info.FullName,length,lastWrite,expectedHash,width,height);
+            return new(bytes,width,height,sourceUrl);
         }
         catch(Exception e) when(e is IOException or InvalidDataException){return null;}
     }
     public void Save(ArtworkQueueItem item,byte[] bytes)
     {
         var (width,height)=ImageDimensions.Read(bytes);var path=ImagePath(item.ImageKey);var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{File.WriteAllBytes(temp,bytes);File.Move(temp,path,true);}finally{if(File.Exists(temp))File.Delete(temp);}
-        Execute("INSERT INTO ArtworkImages VALUES($key,$w,$h,$hash,$url) ON CONFLICT(ImageKey) DO UPDATE SET Width=excluded.Width,Height=excluded.Height,Hash=excluded.Hash,SourceUrl=excluded.SourceUrl",("$key",item.ImageKey),("$w",width),("$h",height),("$hash",Convert.ToHexString(SHA256.HashData(bytes))),("$url",item.RemoteUri?.AbsoluteUri));
+        string hash=Convert.ToHexString(SHA256.HashData(bytes));
+        try
+        {
+            File.WriteAllBytes(temp,bytes);
+            long lastWrite=File.GetLastWriteTimeUtc(temp).Ticks;
+            File.Move(temp,path,true);
+            var info=new FileInfo(path);
+            if(info.Exists && info.Length==bytes.LongLength && info.LastWriteTimeUtc.Ticks==lastWrite)
+                VerifiedImageCache.MarkVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,hash,width,height);
+        }
+        finally{if(File.Exists(temp))File.Delete(temp);}
+        Execute("INSERT INTO ArtworkImages VALUES($key,$w,$h,$hash,$url) ON CONFLICT(ImageKey) DO UPDATE SET Width=excluded.Width,Height=excluded.Height,Hash=excluded.Hash,SourceUrl=excluded.SourceUrl",("$key",item.ImageKey),("$w",width),("$h",height),("$hash",hash),("$url",item.RemoteUri?.AbsoluteUri));
         MarkCached(item.ImageKey,width>=1000&&height>=1000);
     }
     public void MarkCached(string key,bool highResolution)=>Execute("UPDATE LibraryArtwork SET State='Cached',Detail=$detail,RetryUtc=$retry WHERE ImageKey=$key",("$key",key),("$detail",highResolution?"Apple Music 封面 · 实际尺寸达到高清标准":"已保存可用封面；高清版本稍后重试"),("$retry",highResolution?null:DateTimeOffset.UtcNow.AddMinutes(15).ToString("O")));

@@ -30,7 +30,7 @@ public sealed partial class PlaybackCoordinator
         if(actual is null || !SameRecording(actual.Track,target))return new(null,null,"请在 Apple Music 播放这首歌。");
         if(lockedRecording is not null && !PlaybackSeeking.SameRecording(lockedRecording,actual))
             return new(null,null,"播放会话已变化。请撤销标记后重新开始打轴。");
-        if(rendered is null || !PlaybackSeeking.SameRecording(actual,rendered) || actual.MonotonicTicks!=rendered.MonotonicTicks
+        if(!actual.HasSameMediaState(rendered)
             || Stopwatch.GetElapsedTime(actual.MonotonicTicks)>TimeSpan.FromSeconds(4)
             || actual.Status is not (PlayState.Playing or PlayState.Paused) || Position is not {} position)
             return new(null,null,"正在等待可用的播放位置。");

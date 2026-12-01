@@ -12,7 +12,15 @@ public sealed class GsmtcPlaybackSource : IPlaybackSource
     Task? poll; long generation, revision; string? fingerprint;
     PlaybackSnapshot? latest;
     public PlaybackSnapshot? Latest=>Volatile.Read(ref latest);
-    void Publish(PlaybackSnapshot? snapshot){Volatile.Write(ref latest,snapshot);Changed?.Invoke(snapshot);}
+    void Publish(PlaybackSnapshot? snapshot)
+    {
+        var previous=Volatile.Read(ref latest);
+        if(previous is null && snapshot is null)return;
+        // Native confirmation also needs the capture time of unchanged observations.
+        Volatile.Write(ref latest,snapshot);
+        if(snapshot?.HasSameMediaState(previous)==true)return;
+        Changed?.Invoke(snapshot);
+    }
     string? preferredId; DateTimeOffset? minimumTimeline;
     public event Action<PlaybackSnapshot?>? Changed;
     public event Action<string>? Error;
