@@ -168,6 +168,30 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
                 if(result.CatalogStatus>catalogStatus)catalogStatus=result.CatalogStatus;
             }
         }
+        // Keep supplementary vocal candidates in scope before allowing a release-backed instrumental.
+        if (!skipPrimary && !primaryUnavailable && !secondaryUnavailable && secondary is NetEaseTranslationProvider releaseSource
+            && translationCandidates is [var instrumental] && instrumental.Instrumental
+            && AutomaticLyricsMatcher.Select(track, found) is null)
+        {
+            int index = found.FindIndex(candidate => candidate.ProviderName == "NetEase" && candidate.Id == instrumental.Id
+                && candidate.Instrumental);
+            if (index >= 0)
+            {
+                var (evidence, releaseUnavailable) = await releaseSource.ConfirmPartialCreditInstrumentalAsync(track, instrumental, token);
+                token.ThrowIfCancellationRequested();
+                if (evidence is not null)
+                {
+                    var verified = instrumental with { ReleaseEvidence = evidence };
+                    found[index] = verified.OriginalCandidateFor(track);
+                    translationCandidates = [verified];
+                }
+                if (releaseUnavailable)
+                {
+                    secondaryUnavailable = true;
+                    unavailable.Add("Apple Music / NetEase");
+                }
+            }
+        }
         var lookupResult=new LyricsLookupResult(found.DistinctBy(c=>(c.ProviderName,c.Id)),unavailable,translationCandidates,catalogStatus);
         var selected=AutomaticLyricsMatcher.Select(track,lookupResult);
         if (log?.VerboseEnabled == true)

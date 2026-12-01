@@ -8,6 +8,7 @@ public sealed record TranslationCandidate(long Id,Track Track,string Original,st
     NetEaseArtistAliasEvidence? ArtistAliasEvidence=null)
 {
     public bool Instrumental {get;init;}
+    internal bool Uncollected {get;init;}
     public string? InstrumentalEvidence {get;init;}
     public long? CatalogAlbumId {get;init;}
     public NetEaseReleaseEvidence? ReleaseEvidence {get;init;}
@@ -441,6 +442,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             return new(item.Id,item.Track,instrumental?"":original,Nested(json.RootElement,"tlyric"),$"https://music.163.com/#/song?id={item.Id}")
             {
                 Instrumental=instrumental,
+                Uncollected=uncollected,
                 InstrumentalEvidence=textInstrumental?original:flagInstrumental?NetEaseRecording.NoLyricEvidence:null,
                 CatalogAlbumId=song.AlbumId,
                 ReleaseEvidence=song.ReleaseEvidence,
