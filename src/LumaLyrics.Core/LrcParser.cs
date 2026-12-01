@@ -4,7 +4,7 @@ namespace LumaLyrics.Core;
 
 public sealed partial class LrcParser : ILyricsParser
 {
-    [GeneratedRegex(@"\[(\d{1,4}):(\d{2})(?:\.(\d{1,3}))?\]")] private static partial Regex Stamp();
+    [GeneratedRegex(@"\[(\d{1,4}):(\d{2})(?:\.(?<fraction>\d{1,3})|:(?<fraction>\d{3}))?\]")] private static partial Regex Stamp();
     [GeneratedRegex(@"\[offset:([+-]?\d+)\]", RegexOptions.IgnoreCase)] private static partial Regex Offset();
     [GeneratedRegex(@"^\[(ar|ti|al|by|re|ve|length|au):.*\]$", RegexOptions.IgnoreCase)] private static partial Regex Metadata();
     [GeneratedRegex(@"^\[\d{1,4}:\d{2}(?:[.:]\d{1,3})?-\d+\]\s*(?:作词|作詞|作曲|编曲|編曲|制作人|製作人|词|詞|曲|演唱|原唱|监制|監製|混音|录音|錄音|母带|母帶)\s*[:：].*$")]
@@ -33,7 +33,8 @@ public sealed partial class LrcParser : ILyricsParser
             {
                 int sec = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
                 double ms = (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 60d + sec) * 1000;
-                if (m.Groups[3].Success) ms += int.Parse(m.Groups[3].Value.PadRight(3, '0'), CultureInfo.InvariantCulture);
+                var fraction = m.Groups["fraction"];
+                if (fraction.Success) ms += int.Parse(fraction.Value.PadRight(3, '0'), CultureInfo.InvariantCulture);
                 if (sec >= 60 || ms > 86400000) { warnings.Add($"第 {number} 行：秒数或时间范围无效"); continue; }
                 lines.Add((ms, text, lines.Count));
             }

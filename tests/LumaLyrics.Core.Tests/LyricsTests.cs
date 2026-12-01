@@ -2,6 +2,18 @@ using LumaLyrics.Core;
 namespace LumaLyrics.Core.Tests;
 public class LyricsTests
 {
+    [Fact]
+    public void ColonDelimitedMillisecondsKeepTheOriginalTimelineAndText()
+    {
+        const string raw = "[offset:+250]\n[00:04:005][00:07.010]A\n[00:10:100]\n[01:02:03]ambiguous";
+        var document = new LrcParser().Parse(raw);
+
+        Assert.Equal(raw, document.Raw);
+        Assert.Equal(-250, document.FileOffsetMs);
+        Assert.Equal(new double[] { 4005, 7010, 10100 }, document.Groups.Select(group => group.TimeMs));
+        Assert.Equal(new[] { "A", "A", "" }, document.Groups.Select(group => group.Text));
+        Assert.Single(document.Warnings);
+    }
     [Fact] public void ParsesFractionsMultistampsSortingAndBilingualGroups()
     {
         var d=new LrcParser().Parse("[01:02.3]third\n[00:01.20][00:02.123]first\n[00:01.20]第二行\n[62:00]long\n[00:03]");
