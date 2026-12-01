@@ -45,36 +45,49 @@ public sealed partial class PlaybackCoordinator
         ApplyLibraryOriginal(target,binding);
     }
 
-    internal void MarkLibraryInstrumental(LibraryPreparationTarget target)
+    internal void MarkLibraryInstrumental(LibraryPreparationTarget target)=>MarkLibraryInstrumentalBatch([target]);
+
+    internal void MarkLibraryInstrumentalBatch(IReadOnlyList<LibraryPreparationTarget> targets)
     {
-        var binding=repository.Save(target.Track,"","手动标记纯音乐",manual:true,instrumental:true,plain:false,
-            providerJson:null,expectedLibrary:Member(target),expectedBindingId:target.BindingId);
-        ApplyLibraryOriginal(target,binding);
+        var saved=repository.SaveManualInstrumentalBatch(targets.Select(t=>(Member(t),t.BindingId)).ToArray());
+        ApplyLibraryOriginals(saved.Select(item=>(item.Member.Track,item.Binding)));
     }
 
     void ApplyLibraryOriginal(LibraryPreparationTarget target,LyricsBinding binding)
+        =>ApplyLibraryOriginals([(target.Track,binding)]);
+
+    void ApplyLibraryOriginals(IEnumerable<(Track Track,LyricsBinding Binding)> originals)
     {
         WorkspaceResultsRevision++;
         InvalidateWorkspace();
         var latest=Source.Latest;
         if(Snapshot is {} current && (latest is null || latest.SessionId==current.SessionId && latest.Generation==current.Generation
-            && latest.Revision==current.Revision && SameRecording(latest.Track,target.Track))
-            && SameRecording(current.Track,target.Track))
+            && latest.Revision==current.Revision))
         {
-            lookup?.Cancel();
-            requests.Next();
-            foregroundLookupActive=false;
-            Apply(binding);
+            foreach(var (track,binding) in originals)
+            {
+                if(!SameRecording(current.Track,track) || latest is not null && !SameRecording(latest.Track,track))continue;
+                lookup?.Cancel();
+                requests.Next();
+                foregroundLookupActive=false;
+                Apply(binding);
+                return;
+            }
         }
-        else Updated?.Invoke();
+        Updated?.Invoke();
     }
 
-    internal async Task ConfirmLibraryManualTargetAsync(LibraryPreparationTarget target,CancellationToken token)
+    internal Task ConfirmLibraryManualTargetAsync(LibraryPreparationTarget target,CancellationToken token)
+        =>ConfirmLibraryManualTargetsAsync([target],token);
+
+    internal async Task ConfirmLibraryManualTargetsAsync(IReadOnlyList<LibraryPreparationTarget> targets,CancellationToken token)
     {
-        var member=Member(target);
-        if(repository.IsCurrentLibraryMember(member))return;
+        token.ThrowIfCancellationRequested();
+        if(targets.All(t=>repository.IsCurrentLibraryMember(Member(t))))return;
         await SynchronizeWorkspaceAsync(token);
-        if(!repository.IsCurrentLibraryMember(member))throw new InvalidDataException("目标不在已确认资料库，请先刷新来源。");
+        token.ThrowIfCancellationRequested();
+        if(!targets.All(t=>repository.IsCurrentLibraryMember(Member(t))))
+            throw new InvalidDataException("目标不在已确认资料库，请先刷新来源。");
     }
 
     static bool SameRecording(Track left,Track right)

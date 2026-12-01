@@ -40,7 +40,17 @@ public partial class MainWindow
             await panel.Reload(true);
             await WaitFor(()=>panel.SongList.Items.Count==3);
             var rows=panel.SongList.Items.Cast<LibraryManagedSong>().ToArray();
-            panel.SelectKeys(rows.Where(row=>row.Track!=target).Select(row=>row.Key));
+            checks["libraryManual.extendedSelection"]=panel.SongList.SelectionMode==SelectionMode.Extended;
+            await SelectSongAsync(panel.SongList,rows[0].Track);
+            await SelectSongAsync(panel.SongList,rows[^1].Track,Key.LeftShift);
+            checks["libraryManual.shiftSelectsRange"]=HasSelection(playing,target,other);
+            await SelectSongAsync(panel.SongList,playing);
+            checks["libraryManual.plainClickSelectsSingleRow"]=HasSelection(playing);
+            await SelectSongAsync(panel.SongList,other,Key.LeftCtrl);
+            checks["libraryManual.ctrlAddsRow"]=HasSelection(playing,other);
+            await SelectSongAsync(panel.SongList,other,Key.LeftCtrl);
+            checks["libraryManual.ctrlRemovesRow"]=HasSelection(playing);
+            await SelectSongAsync(panel.SongList,other,Key.LeftCtrl);
             var (menu,targetItem)=await OpenSongMenuAsync(panel.SongList,target);
             var command=menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,UiText.T("手动查词…")));
             checks["libraryManual.rightClickTarget"]=ReferenceEquals(menu.PlacementTarget,targetItem) && command.IsEnabled;
@@ -116,7 +126,8 @@ public partial class MainWindow
 
             (menu,targetItem)=await OpenSongMenuAsync(panel.SongList,target);
             var mark=InstrumentalCommand(menu);
-            checks["libraryManual.instrumentalMenuTargetsClickedRow"]=ReferenceEquals(menu.PlacementTarget,targetItem) && mark.IsEnabled;
+            checks["libraryManual.instrumentalMenuTargetsClickedRow"]=ReferenceEquals(menu.PlacementTarget,targetItem) && mark.IsEnabled
+                && Equals(mark.Header,UiText.T("标记为纯音乐"));
             checks["libraryManual.instrumentalRightClickKeepsMultiSelection"]=panel.SelectedSongs.Select(row=>row.Track).ToHashSet().SetEquals([playing,other]);
             mark.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var marked=repository.FindReadOnly(target);
@@ -130,19 +141,78 @@ public partial class MainWindow
             menu.IsOpen=false;
 
             (menu,_)=await OpenSongMenuAsync(panel.SongList,playing);
-            InstrumentalCommand(menu).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            mark=InstrumentalCommand(menu);
+            int selectedCount=2;
+            checks["libraryManual.instrumentalBatchMenu"]=mark.IsEnabled && HasSelection(playing,other)
+                && Equals(mark.Header,UiText.F($"将所选 {selectedCount} 首标记为纯音乐"));
+            mark.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var markedPlaying=repository.FindReadOnly(playing);
+            var markedOther=repository.FindReadOnly(other);
+            checks["libraryManual.instrumentalBatchMarksBothRows"]=markedPlaying is {Manual:true,Instrumental:true}
+                && markedOther is {Manual:true,Instrumental:true} && repository.FindReadOnly(target)==marked;
             checks["libraryManual.instrumentalClearsCurrentLyricsImmediately"]=subject.Snapshot?.Track==playing
-                && subject.Binding is {Manual:true,Instrumental:true} && subject.Document is {Instrumental:true,Raw:"",Groups.Count:0}
-                && subject.LyricsStatus=="纯音乐" && repository.FindReadOnly(target)==marked && repository.FindReadOnly(other) is null;
+                && subject.Binding is {Manual:true,Instrumental:true} && subject.Binding==markedPlaying
+                && subject.Document is {Instrumental:true,Raw:"",Groups.Count:0} && subject.LyricsStatus=="纯音乐";
+            await WaitFor(()=>panel.SongList.Items.Cast<LibraryManagedSong>().All(r=>r.Status.Original==LibraryOriginalState.Instrumental));
+            var refreshed=panel.SelectedSongs.ToDictionary(row=>row.Track);
+            checks["libraryManual.instrumentalBatchRefreshesBothRows"]=HasSelection(playing,other)
+                && refreshed.GetValueOrDefault(playing)?.BindingId==markedPlaying?.Id
+                && refreshed.GetValueOrDefault(other)?.BindingId==markedOther?.Id;
+            (menu,_)=await OpenSongMenuAsync(panel.SongList,playing);
+            checks["libraryManual.instrumentalBatchDisabledOnReopen"]=!InstrumentalCommand(menu).IsEnabled && HasSelection(playing,other);
+            menu.IsOpen=false;
+
+            bool HasSelection(params Track[] tracks)=>panel.SelectedSongs.Select(row=>row.Track).ToHashSet().SetEquals(tracks);
         }
         finally{System.Windows.Forms.Cursor.Position=cursor;preferences.Close();SelectUiTheme(theme,false);}
 
+        async Task SelectSongAsync(ListBox list,Track track,Key modifier=Key.None)
+        {
+            var item=SongItem(list,track);
+            var handle=new WindowInteropHelper(preferences).Handle;
+            byte modifierKey=(byte)KeyInterop.VirtualKeyFromKey(modifier);
+            preferences.Activate();
+            await Task.Delay(40);
+            if(ManualLyricsForegroundWindow()==IntPtr.Zero)
+            {
+                // The isolated desktop has no keyboard focus. Verify that preview leaves left-click
+                // available, then exercise WPF's equivalent Extended selection via the Space route.
+                var previous=new byte[256];
+                if(!ManualLyricsGetKeyboardState(previous))throw new InvalidOperationException("Could not read the verification keyboard state.");
+                var keyboard=(byte[])previous.Clone();
+                if(modifierKey!=0)keyboard[modifierKey]=0x80;
+                try
+                {
+                    if(!ManualLyricsSetKeyboardState(keyboard))throw new InvalidOperationException("Could not set the verification keyboard state.");
+                    var press=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+                        {RoutedEvent=Mouse.PreviewMouseDownEvent};
+                    item.RaiseEvent(press);
+                    if(press.Handled)throw new InvalidOperationException("The song list intercepted the left-button press.");
+                    var key=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(item),Environment.TickCount,Key.Space)
+                        {RoutedEvent=Keyboard.KeyDownEvent};
+                    item.RaiseEvent(key);
+                    if(!key.Handled)throw new InvalidOperationException("The song list did not process Extended selection.");
+                }
+                finally{ManualLyricsSetKeyboardState(previous);}
+                checks["libraryManual.selectionInput"]="Routed WPF preview mouse and Extended keyboard events on an isolated desktop";
+                return;
+            }
+            await PointAtItemAsync(item,handle);
+            if(Keyboard.Modifiers!=ModifierKeys.None)throw new InvalidOperationException("A modifier was already pressed before selection verification.");
+            if(modifierKey!=0)ManualLyricsKeyEvent(modifierKey,0,0,0);
+            try
+            {
+                ManualLyricsMouseEvent(0x0002,0,0,0,0);
+                ManualLyricsMouseEvent(0x0004,0,0,0,0);
+            }
+            finally{if(modifierKey!=0)ManualLyricsKeyEvent(modifierKey,0,0x0002,0);}
+            await Task.Delay(40);
+            checks["libraryManual.selectionInput"]="Native desktop mouse and modifiers";
+        }
+
         async Task<(ContextMenu Menu,ListBoxItem Item)> OpenSongMenuAsync(ListBox list,Track track)
         {
-            var row=list.Items.Cast<LibraryManagedSong>().Single(r=>r.Track==track);
-            list.ScrollIntoView(row);
-            preferences.UpdateLayout();
-            var item=(ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(row);
+            var item=SongItem(list,track);
             var menu=item.ContextMenu!;
             var handle=new WindowInteropHelper(preferences).Handle;
             preferences.Activate();
@@ -160,11 +230,7 @@ public partial class MainWindow
                 checks["libraryManual.rightClickInput"]="Routed WPF event on an isolated desktop";
                 return (menu,item);
             }
-            await WaitFor(()=>ManualLyricsForegroundWindow()==handle);
-            var center=item.PointToScreen(new Point(item.ActualWidth/2,item.ActualHeight/2));
-            System.Windows.Forms.Cursor.Position=new((int)center.X,(int)center.Y);
-            await Task.Delay(40);
-            if(ManualLyricsForegroundWindow()!=handle)throw new InvalidOperationException("The isolated Settings window lost input focus.");
+            await PointAtItemAsync(item,handle);
             ManualLyricsMouseEvent(0x0008,0,0,0,0);
             ManualLyricsMouseEvent(0x0010,0,0,0,0);
             await WaitFor(()=>menu.IsOpen);
@@ -172,8 +238,25 @@ public partial class MainWindow
             return (menu,item);
         }
 
+        ListBoxItem SongItem(ListBox list,Track track)
+        {
+            var row=list.Items.Cast<LibraryManagedSong>().Single(r=>r.Track==track);
+            list.ScrollIntoView(row);
+            preferences.UpdateLayout();
+            return (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(row);
+        }
+
+        static async Task PointAtItemAsync(ListBoxItem item,IntPtr handle)
+        {
+            await WaitFor(()=>ManualLyricsForegroundWindow()==handle);
+            var center=item.PointToScreen(new Point(item.ActualWidth/2,item.ActualHeight/2));
+            System.Windows.Forms.Cursor.Position=new((int)center.X,(int)center.Y);
+            await Task.Delay(40);
+            if(ManualLyricsForegroundWindow()!=handle)throw new InvalidOperationException("The isolated Settings window lost input focus.");
+        }
+
         static MenuItem InstrumentalCommand(ContextMenu menu)
-            =>menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,UiText.T("标记为纯音乐")));
+            =>menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Tag,"MarkInstrumental"));
         static Button Button(Window window,string label)=>Descendants<Button>(window).Single(b=>b.Content?.ToString()==UiText.T(label));
         static async Task WaitFor(Func<bool> ready)
         {
@@ -187,4 +270,12 @@ public partial class MainWindow
     static extern IntPtr ManualLyricsForegroundWindow();
     [DllImport("user32.dll",EntryPoint="mouse_event")]
     static extern void ManualLyricsMouseEvent(uint flags,uint x,uint y,uint data,nuint extra);
+    [DllImport("user32.dll",EntryPoint="keybd_event")]
+    static extern void ManualLyricsKeyEvent(byte key,byte scan,uint flags,nuint extra);
+    [DllImport("user32.dll",EntryPoint="GetKeyboardState")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool ManualLyricsGetKeyboardState([Out] byte[] keyState);
+    [DllImport("user32.dll",EntryPoint="SetKeyboardState")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool ManualLyricsSetKeyboardState(byte[] keyState);
 }

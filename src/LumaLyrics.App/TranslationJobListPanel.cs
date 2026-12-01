@@ -73,31 +73,45 @@ public sealed class TranslationJobListPanel:UserControl,IDisposable
         ThemeManager.Bind(menu,Control.ForegroundProperty,"TextBrush");
         var searchLyrics=new MenuItem{Header=UiText.T("手动查词…")};
         var timeLyrics=new MenuItem{Header=UiText.T("制作动态歌词…")};
-        var markInstrumental=new MenuItem{Header=UiText.T("标记为纯音乐")};
+        var markInstrumental=new MenuItem{Header=UiText.T("标记为纯音乐"),Tag="MarkInstrumental"};
         menu.Items.Add(searchLyrics);
         menu.Items.Add(timeLyrics);
         menu.Items.Add(markInstrumental);
         LibraryPreparationTarget? target=null;
+        LibraryPreparationTarget[] instrumentalTargets=[];
         menu.Opened+=(_,_)=>
         {
             var song=menu.PlacementTarget is ListBoxItem item?songs.ItemContainerGenerator.ItemFromContainer(item) as LibraryManagedSong:null;
             target=song?.Target;
             searchLyrics.IsEnabled=target is not null && !manualLookupOpen;
             timeLyrics.IsEnabled=searchLyrics.IsEnabled && (song!.Status.Original==LibraryOriginalState.Missing || song.Status.HasOnlyStaticLyrics);
-            markInstrumental.IsEnabled=target is not null && !manualLookupOpen && song!.Status.Original!=LibraryOriginalState.Instrumental;
+            bool batchMode=song is not null && selection.Count>1 && selection.Contains(Key(song));
+            if(batchMode)
+            {
+                instrumentalTargets=SelectedSongs.Where(r=>r.Status.Original!=LibraryOriginalState.Instrumental).Select(r=>r.Target).ToArray();
+                markInstrumental.Header=instrumentalTargets.Length>0?UiText.F($"将所选 {instrumentalTargets.Length} 首标记为纯音乐"):UiText.T("标记为纯音乐");
+                markInstrumental.IsEnabled=!manualLookupOpen && instrumentalTargets.Length>0;
+            }
+            else
+            {
+                instrumentalTargets=song is not null && song.Status.Original!=LibraryOriginalState.Instrumental?[song.Target]:[];
+                markInstrumental.Header=UiText.T("标记为纯音乐");
+                markInstrumental.IsEnabled=!manualLookupOpen && instrumentalTargets.Length==1;
+            }
         };
         searchLyrics.Click+=async (_,_)=>await OpenSongToolAsync(false);
         timeLyrics.Click+=async (_,_)=>await OpenSongToolAsync(true);
         markInstrumental.Click+=async (_,_)=>
         {
-            if(target is not {} captured || manualLookupOpen || disposed || Window.GetWindow(this) is not {} owner)return;
+            if(instrumentalTargets.Length==0 || manualLookupOpen || disposed || Window.GetWindow(this) is not {} owner)return;
+            var captured=instrumentalTargets;
             menu.IsOpen=false;
-            manualLookupOpen=true;
             try
             {
-                await coordinator.ConfirmLibraryManualTargetAsync(captured,stop.Token);
+                manualLookupOpen=true;
+                await coordinator.ConfirmLibraryManualTargetsAsync(captured,stop.Token);
                 if(disposed || !IsLoaded)return;
-                coordinator.MarkLibraryInstrumental(captured);
+                coordinator.MarkLibraryInstrumentalBatch(captured);
                 await Reload(true);
             }
             catch(OperationCanceledException){}

@@ -108,6 +108,94 @@ public sealed class LyricsPolicyTests:IDisposable
         Assert.Throws<InvalidDataException>(()=>repo.Save(Song,"[00:03]Stale choice","Own",true,expectedLibrary:member,expectedBindingId:replacement.Id));
         Assert.Equal(replacement.Id,repo.FindReadOnly(Song)!.Id);
     }
+    [Fact]
+    public void ManualInstrumentalBatchMarksEveryRecordingAndClearsFailures()
+    {
+        Seed();
+        using var repo=new LyricsRepository(Db);
+        var first=new LibraryQueueItem("own","one",Song);
+        var second=new LibraryQueueItem("own","two",Song with{Title="Own manual"});
+        var previous=repo.FindReadOnly(second.Track)!;
+        repo.SetOffset(previous.Id,420);
+        repo.SetLibraryState(first,"Incomplete","Own failure","Synced");
+        repo.SetLibraryState(second,"Incomplete","Own failure","Synced");
+        repo.RememberFailure(first.Track);
+        repo.RememberFailure(second.Track);
+
+        Assert.Empty(repo.SaveManualInstrumentalBatch([]));
+        var saved=repo.SaveManualInstrumentalBatch([(second,previous.Id),(first,null)]);
+
+        Assert.Equal(new[]{second,first},saved.Select(item=>item.Member));
+        Assert.NotEqual(saved[0].Binding.Id,saved[1].Binding.Id);
+        foreach(var (member,binding) in saved)
+        {
+            Assert.True(binding is {Manual:true,Instrumental:true,Plain:false,Raw:"",Source:"手动标记纯音乐",ProviderJson:null,OffsetMs:0});
+            Assert.Equal(binding,repo.FindReadOnly(member.Track));
+            Assert.False(repo.HasFailure(member.Track));
+        }
+        Assert.Equal(2,Count("SELECT COUNT(*) FROM LibraryTracks WHERE State='Manual' AND LyricsKind='Instrumental' AND RetryUtc IS NULL AND Detail IS NULL"));
+        Assert.Equal(0,Count("SELECT (SELECT COUNT(*) FROM LookupFailures)+(SELECT COUNT(*) FROM LookupFailurePolicy)"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManualInstrumentalBatchSharesOneBindingAcrossDuplicateRows(bool alreadyMapped)
+    {
+        using var repo=new LyricsRepository(Db);
+        var first=new LibraryQueueItem("own","one",Song with{DurationMs=Song.DurationMs-2000});
+        var second=new LibraryQueueItem("own","two",Song with{DurationMs=Song.DurationMs+2800});
+        var different=new LibraryQueueItem("own","three",Song with{DurationMs=Song.DurationMs+9000});
+        repo.SyncLibrary(new("own",3,[new("one",first.Track),new("two",second.Track),new("three",different.Track)],"own"));
+        var previous=alreadyMapped?repo.Save(Song,"[00:01]Own original","Own",true):null;
+
+        var saved=repo.SaveManualInstrumentalBatch([(first,previous?.Id),(second,previous?.Id),(first,previous?.Id),(different,null)]);
+
+        Assert.Equal(new[]{first,second,first,different},saved.Select(item=>item.Member));
+        Assert.Equal(saved[0].Binding,saved[1].Binding);
+        Assert.Equal(saved[0].Binding,saved[2].Binding);
+        Assert.NotEqual(saved[0].Binding.TrackId,saved[3].Binding.TrackId);
+        if(alreadyMapped)Assert.Equal(previous!.TrackId,saved[0].Binding.TrackId);
+        Assert.All(saved,item=>Assert.Equal(item.Binding,repo.FindReadOnly(item.Member.Track)));
+        Assert.Equal(2,Count("SELECT COUNT(*) FROM Tracks"));
+        Assert.Equal(2,Count("SELECT COUNT(*) FROM TrackLyricsBindings"));
+        Assert.Equal(2,Count("SELECT COUNT(*) FROM LyricsDocuments WHERE Instrumental=1"));
+        Assert.Equal(3,Count("SELECT COUNT(*) FROM LibraryTracks WHERE State='Manual' AND LyricsKind='Instrumental'"));
+    }
+
+    [Theory]
+    [InlineData(false,"所选歌曲的原词已变化，请从歌曲列表重新打开手动查词。")]
+    [InlineData(true,"写入前资料库成员已变化，未保存自动歌词。")]
+    public void ManualInstrumentalBatchLeavesAllRowsUntouchedWhenLaterTargetIsStale(bool staleMembership,string message)
+    {
+        Seed();
+        using var repo=new LyricsRepository(Db);
+        var first=new LibraryQueueItem("own","one",Song);
+        var second=new LibraryQueueItem("own","two",Song with{Title="Own manual"});
+        var previous=repo.FindReadOnly(second.Track);
+        repo.SetLibraryState(first,"Incomplete","Own failure");
+        repo.RememberFailure(first.Track);
+        var stale=staleMembership?second with{Track=second.Track with{DurationMs=second.Track.DurationMs+1000}}:second;
+
+        var error=Assert.Throws<InvalidDataException>(()=>repo.SaveManualInstrumentalBatch([(first,null),(stale,staleMembership?previous?.Id:null)]));
+
+        Assert.Equal(message,error.Message);
+        Assert.Null(repo.FindReadOnly(first.Track));
+        Assert.Equal(previous,repo.FindReadOnly(second.Track));
+        Assert.True(repo.HasFailure(first.Track));
+        Assert.Equal(0,Count("SELECT COUNT(*) FROM LyricsDocuments WHERE Instrumental=1"));
+        Assert.Equal(1,Count("SELECT COUNT(*) FROM LibraryTracks WHERE PersistentId='one' AND State='Incomplete' AND RetryUtc IS NOT NULL AND Detail='Own failure'"));
+    }
+
+    int Count(string sql)
+    {
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Db,Mode=SqliteOpenMode.ReadOnly,Pooling=false}.ToString());
+        db.Open();
+        using var command=db.CreateCommand();
+        command.CommandText=sql;
+        return Convert.ToInt32(command.ExecuteScalar());
+    }
+
     [Fact]public async Task ProviderOutageIsVisibleWithoutNegativeSuppression()
     {
         Seed();using(var repo=new LyricsRepository(Db))

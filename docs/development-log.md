@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-01 · 歌曲列表批量标记纯音乐
+
+- 歌曲列表用 Ctrl 点击增减选择，用 Shift 点击选择连续范围。右键已选行可用「将所选 N 首标记为纯音乐」处理选中且尚未标记的录音。右键未选行时只处理该行，原选择保留。当前播放的录音标记后立即清空歌词。
+- 批量保存先核对全部资料库成员及其原词绑定，再在同一 SQLite 事务中为同一录音建立一个手动绑定，并清除对应的失败、重试时间和详情。任一成员或绑定已变化时整批拒绝。`PolicyVersion` 为 35。
+- 使用仓库自带的 .NET SDK，在验证进程设置 `NuGetAudit=false`。`scripts/build.ps1` 的 Release 构建 0 警告、0 错误。`scripts/test.ps1` 通过 Core 492/492、Infrastructure 999/999，共 1,491 项，0 失败、0 跳过。
+- 通过 .NET 宿主运行隔离 WPF，`--verify-library-manual-lyrics` 27/27、`--verify-lyric-acquisition` 67/67、`--verify-batch-lyrics` 16/16、`--verify-translations` 145/145。`--verify-localization` 在 zh-Hans、zh-Hant、en、ja 各通过 143/143，缺失键均为 0。8 次运行均退出 0，临时数据目录已清理。手动标记检查使用 WPF 路由事件验证左右键事件路由，并通过 Extended 键盘事件验证 Ctrl 增减和 Shift 范围选择。原生桌面鼠标输入和真实 Apple Music 播放同步未验证。改动留在工作树供审阅。
+
 ## 2026-12-01 · 核对纯音乐录音的部分艺人署名（策略 35）
 
 - 离线审查覆盖 151 条唯一录音，其中 62 条有完整来源响应。确认 4 条录音受到同一署名判定限制，其余 147 条缺少可安全采用的证据、存在人声或版本冲突、时间轴不足，或已能通过原策略。逐曲证据保存在软件目录之外。

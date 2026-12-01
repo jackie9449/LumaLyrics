@@ -112,6 +112,11 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         using var reader=check.ExecuteReader();
         return reader.Read() && member.Track==new Track(reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.IsDBNull(3)?null:reader.GetDouble(3));
     }
+    void RequireCurrentLibraryMember(Track track,LibraryQueueItem member)
+    {
+        if(TrackMetadata.FromAppleSession(member.Track)!=track || !IsCurrentLibraryMember(member))
+            throw new InvalidDataException("写入前资料库成员已变化，未保存自动歌词。");
+    }
     public LyricsBinding? SaveStaticFallback(Track track,IReadOnlyList<LyricsCandidate> candidates,LibraryQueueItem? expectedLibrary=null)
     {
         var selected=AutomaticLyricsMatcher.SelectStatic(track,candidates);
@@ -122,8 +127,7 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
     {
         track=TrackMetadata.FromAppleSession(track);
         using var tx = db.BeginTransaction(deferred:false);
-        if(expectedLibrary is {} member && (TrackMetadata.FromAppleSession(member.Track)!=track || !IsCurrentLibraryMember(member)))
-            throw new InvalidDataException("写入前资料库成员已变化，未保存自动歌词。");
+        if(expectedLibrary is {} member)RequireCurrentLibraryMember(track,member);
         var current=FindReadOnly(track);
         if(manual && expectedLibrary is not null && current?.Id!=expectedBindingId)
             throw new InvalidDataException("所选歌曲的原词已变化，请从歌曲列表重新打开手动查词。");
@@ -134,16 +138,73 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         if(!manual && current is not null && current.Source.StartsWith("Apple Music · 本机 TTML",StringComparison.Ordinal)
             && !source.StartsWith("Apple Music · 本机 TTML",StringComparison.Ordinal) && LibraryPrefetcher.QualityOf(current,track)){tx.Commit();return current;}
         string trackId = FindTrack(track) ?? Guid.NewGuid().ToString("N");
-        Execute("INSERT INTO Tracks VALUES($id,$f,$t,$a,$al,$d) ON CONFLICT(Id) DO UPDATE SET Duration=COALESCE(excluded.Duration,Tracks.Duration)", ("$id", trackId), ("$f", track.Fingerprint), ("$t", track.Title), ("$a", track.Artist), ("$al", track.Album), ("$d", track.DurationMs));
+        UpsertTrack(trackId,track,updateDuration:true);
+        var binding=ReplaceBinding(trackId,raw,source,manual,instrumental,plain,providerJson);
+        bool automaticReady=LibraryPrefetcher.QualityOf(binding,track);
+        Execute("UPDATE LibraryTracks SET State=$state,LyricsKind=$kind,RetryUtc=NULL,Detail=NULL WHERE Fingerprint=$f AND ($d IS NULL OR Duration IS NULL OR ABS(Duration-$d)<=5000)",("$state",manual?"Manual":automaticReady?"Cached":"Incomplete"),("$kind",automaticReady?instrumental?"Instrumental":"Synced":""),("$f",track.Fingerprint),("$d",track.DurationMs));
+        tx.Commit(); ClearFailure(track);
+        return binding;
+    }
+    public IReadOnlyList<(LibraryQueueItem Member, LyricsBinding Binding)> SaveManualInstrumentalBatch(
+        IReadOnlyList<(LibraryQueueItem Member, string? ExpectedBindingId)> targets)
+    {
+        if(targets.Count==0)return [];
+        using var tx=db.BeginTransaction(deferred:false);
+        var validated=new (LibraryQueueItem Member,Track Track)[targets.Count];
+        for(int i=0;i<targets.Count;i++)
+        {
+            var (member,expectedBindingId)=targets[i];
+            var track=TrackMetadata.FromAppleSession(member.Track);
+            RequireCurrentLibraryMember(track,member);
+            if(FindReadOnly(track)?.Id!=expectedBindingId)
+                throw new InvalidDataException("所选歌曲的原词已变化，请从歌曲列表重新打开手动查词。");
+            validated[i]=(member,track);
+        }
+
+        var bindings=new Dictionary<string,LyricsBinding>();
+        var saved=new (LibraryQueueItem Member,LyricsBinding Binding)[targets.Count];
+        for(int i=0;i<validated.Length;i++)
+        {
+            var (member,track)=validated[i];
+            // FindTrack also sees recordings inserted earlier in this transaction.
+            string trackId=FindTrack(track)??Guid.NewGuid().ToString("N");
+            if(!bindings.TryGetValue(trackId,out var binding))
+            {
+                // Keep the stored duration so processing one member cannot move another outside the match window.
+                UpsertTrack(trackId,track,updateDuration:false);
+                binding=ReplaceBinding(trackId,"","手动标记纯音乐",true,true,false,null);
+                bindings.Add(trackId,binding);
+                Execute("""
+                    UPDATE LibraryTracks SET State='Manual',LyricsKind='Instrumental',RetryUtc=NULL,Detail=NULL
+                    WHERE Fingerprint=$f AND (Duration IS NULL OR EXISTS(
+                        SELECT 1 FROM Tracks t WHERE t.Id=$id AND (t.Duration IS NULL OR ABS(LibraryTracks.Duration-t.Duration)<=5000)))
+                    """,("$f",track.Fingerprint),("$id",trackId));
+                ClearFailure(track);
+            }
+            if(member.Track.Fingerprint!=track.Fingerprint)
+                Execute("""
+                    UPDATE LibraryTracks SET State='Manual',LyricsKind='Instrumental',RetryUtc=NULL,Detail=NULL
+                    WHERE Source=$source AND PersistentId=$id
+                    """,("$source",member.Source),("$id",member.PersistentId));
+            saved[i]=(member,binding);
+        }
+        tx.Commit();
+        return saved;
+    }
+    void UpsertTrack(string trackId,Track track,bool updateDuration)
+    {
+        string conflict=updateDuration?"DO UPDATE SET Duration=COALESCE(excluded.Duration,Tracks.Duration)":"DO NOTHING";
+        Execute("INSERT INTO Tracks VALUES($id,$f,$t,$a,$al,$d) ON CONFLICT(Id) "+conflict,
+            ("$id",trackId),("$f",track.Fingerprint),("$t",track.Title),("$a",track.Artist),("$al",track.Album),("$d",track.DurationMs));
+    }
+    LyricsBinding ReplaceBinding(string trackId,string raw,string source,bool manual,bool instrumental,bool plain,string? providerJson)
+    {
         string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))); string docId = Guid.NewGuid().ToString("N");
         Execute("INSERT INTO LyricsDocuments(Id,Raw,Source,Hash,FetchedUtc,Instrumental,Plain,ProviderJson) VALUES($id,$raw,$s,$h,$utc,$i,$p,$json)", ("$id", docId), ("$raw", raw), ("$s", source), ("$h", hash), ("$utc", DateTimeOffset.UtcNow.ToString("O")), ("$i", instrumental), ("$p", plain), ("$json", providerJson));
         // A different document gets a fresh offset. Never carry calibration across lyric versions.
         Execute("DELETE FROM TrackLyricsBindings WHERE TrackId=$t", ("$t", trackId));
         string bindingId = Guid.NewGuid().ToString("N");
         Execute("INSERT INTO TrackLyricsBindings VALUES($id,$t,$d,$m)", ("$id", bindingId), ("$t", trackId), ("$d", docId), ("$m", manual));
-        bool automaticReady=LibraryPrefetcher.QualityOf(new(bindingId,trackId,raw,source,manual,0,instrumental,plain,providerJson),track);
-        Execute("UPDATE LibraryTracks SET State=$state,LyricsKind=$kind,RetryUtc=NULL,Detail=NULL WHERE Fingerprint=$f AND ($d IS NULL OR Duration IS NULL OR ABS(Duration-$d)<=5000)",("$state",manual?"Manual":automaticReady?"Cached":"Incomplete"),("$kind",automaticReady?instrumental?"Instrumental":"Synced":""),("$f",track.Fingerprint),("$d",track.DurationMs));
-        tx.Commit(); ClearFailure(track);
         return new(bindingId, trackId, raw, source, manual, 0, instrumental, plain,providerJson);
     }
     public void SetOffset(string id, double ms) => Execute("INSERT INTO SyncOffsets VALUES($id,$o) ON CONFLICT(BindingId) DO UPDATE SET Offset=excluded.Offset", ("$id", id), ("$o", ms));

@@ -134,6 +134,19 @@ public sealed class UiTextTests : IDisposable
         Assert.Empty(UiText.MissingKeys);
     }
 
+    [Theory]
+    [InlineData("zh-Hans", "将所选 2 首标记为纯音乐")]
+    [InlineData("zh-Hant", "將所選 2 首標記為純音樂")]
+    [InlineData("en", "Mark 2 selected as instrumental")]
+    [InlineData("ja", "選択した 2 曲をインストゥルメンタルに設定")]
+    public void BatchInstrumentalMenuFormatsSelectedCount(string language, string expected)
+    {
+        UiText.SetLanguage(language);
+        const int count = 2;
+        Assert.Equal(expected, UiText.F($"将所选 {count} 首标记为纯音乐"));
+        Assert.Empty(UiText.MissingKeys);
+    }
+
     [Fact]
     public void UnknownContentIsNeverTranslatedOrStripped()
     {
