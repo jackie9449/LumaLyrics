@@ -308,6 +308,8 @@ public sealed partial class NetEaseTranslationProvider
         bool exactPositions=ordered.Zip(appleSongs)
             .All(pair=>pair.First.Disc==pair.Second.Disc && pair.First.Number==pair.Second.Number);
         if(!exactPositions && !HasFlattenedPositions(ordered,appleSongs))return [];
+        if(apple.VerifiedCompanionEp && (apple.Localized.Released is null || album.Released is null || !ReleaseDatesClose(apple.Localized,album)
+            || ConfirmNumberedTimings(apple.Localized,album,ordered,NetEaseReleaseEvidence.SameReleasedTrack) is null))return [];
         bool differentAlbumCredits=!SameOrdinaryRelease(apple,album);
         if(differentAlbumCredits && !exactPositions)return [];
         if(differentAlbumCredits && SameLiveCastRelease(apple.Localized,album))return ConfirmLiveCastAlbum(apple,album,ordered);
@@ -367,7 +369,7 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var localized=appleSongs[i];
             var published=apple.Published.Songs[i];
-            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
+            if(!apple.HasDistinctRecording(published.Track))continue;
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,localized.Id,album.Id,source.Candidate.Id,
                 album.Count,published.Track,localized.Track,source.Candidate.Track)
             {
@@ -403,7 +405,7 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var current=localized.Songs[i];
             var published=apple.Published.Songs[i];
-            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
+            if(!apple.HasDistinctRecording(published.Track))continue;
             var proof=new NetEaseReleaseEvidence(localized.Id,current.Id,album.Id,source.Candidate.Id,
                 album.Count,published.Track,current.Track,source.Candidate.Track)
             {
@@ -449,7 +451,7 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var current=localized.Songs[i];
             var published=apple.Published.Songs[i];
-            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
+            if(!apple.HasDistinctRecording(published.Track))continue;
             var proof=new NetEaseReleaseEvidence(localized.Id,current.Id,album.Id,source.Candidate.Id,
                 album.Count,published.Track,current.Track,source.Candidate.Track)
             {
@@ -495,7 +497,7 @@ public sealed partial class NetEaseTranslationProvider
             var source=ordered[i];
             var current=appleSongs[i];
             var published=apple.Published.Songs[i];
-            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
+            if(!apple.HasDistinctRecording(published.Track))continue;
             var similarTitles=NetEaseAlbumTrackTiming.SimilarDurationPositions(timings,i)
                 .Select(index=>new NetEaseLiveCastTrackTitles(index,appleSongs[index].Track.Title,ordered[index].Candidate.Track.Title)).ToArray();
             var proof=new NetEaseReleaseEvidence(apple.Localized.Id,current.Id,album.Id,source.Candidate.Id,
