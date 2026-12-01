@@ -97,6 +97,10 @@ public sealed class TranslatedTitleReleaseTests
     [InlineData("bilingual-position", false)]
     [InlineData("bilingual-title", false)]
     [InlineData("bilingual-single", false)]
+    [InlineData("published-label", true)]
+    [InlineData("published-label-date", false)]
+    [InlineData("published-label-order", false)]
+    [InlineData("published-label-title", false)]
     public async Task BilingualAlbumNameNeedsTheExactNativeRelease(string variant, bool accepted)
     {
         var fixture = new Fixture(variant);
@@ -117,7 +121,17 @@ public sealed class TranslatedTitleReleaseTests
             false, 0, false, ProviderJson: candidate.RawJson);
         Assert.True(LibraryPrefetcher.QualityOf(binding, track));
         var raw = JsonNode.Parse(candidate.RawJson)!;
-        raw["ReleaseEvidence"]!["BilingualAlbum"]!["TrackIndex"] = 1;
+        var proof = raw["ReleaseEvidence"]!["BilingualAlbum"]!;
+        if (variant == "published-label")
+        {
+            Assert.Equal(Album, proof["PublishedAlbum"]!.GetValue<string>());
+            var localizedAlbum = proof["AppleAlbum"]!.GetValue<string>();
+            proof["AppleAlbum"] = "An unverified localized album";
+            Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
+            proof["AppleAlbum"] = localizedAlbum;
+            proof["PublishedAlbum"] = "An unverified alternate album";
+        }
+        else proof["TrackIndex"] = 1;
         Assert.False(LibraryPrefetcher.QualityOf(binding with { ProviderJson = raw.ToJsonString() }, track));
     }
 
@@ -125,6 +139,7 @@ public sealed class TranslatedTitleReleaseTests
     {
         const string NativeAlbum = "合成ランタン室";
         bool Bilingual => variant.StartsWith("bilingual", StringComparison.Ordinal);
+        bool PublishedName => variant.StartsWith("published-label", StringComparison.Ordinal);
 
         public Track[] Tracks { get; } = Enumerable.Range(0, 6).Select(i =>
             new Track($"Fixture Title {i}" + (creditedTitles && variant != "multiplication-credit"
@@ -143,7 +158,8 @@ public sealed class TranslatedTitleReleaseTests
             bool japanese = uri.Query.Contains("country=jp", StringComparison.Ordinal);
             if (creditedTitles && variant != "multiplication-credit" && japanese)
                 return new { results = Array.Empty<object>() };
-            string appleAlbum = japanese && Bilingual ? NativeAlbum + " - " + Album + " - EP" : Tracks[0].Album;
+            string appleAlbum = !japanese ? Tracks[0].Album : Bilingual ? NativeAlbum + " - " + Album + " - EP"
+                : PublishedName ? NativeAlbum : Tracks[0].Album;
             var header = new { wrapperType = "collection", collectionId = AppleAlbum, artistId = 920001,
                 collectionName = appleAlbum, artistName = !creditedTitles ? Artist
                     : variant == "multiplication-credit" ? Artist + "×Fixture Guests" : Artist + " Vs. Fixture Guests",
@@ -151,7 +167,7 @@ public sealed class TranslatedTitleReleaseTests
             var songs = Tracks.Select((t, i) => (object)new
             {
                 kind = "song", trackId = AppleSong + i, collectionId = AppleAlbum,
-                trackName = japanese && Bilingual ? $"合成曲名{i}"
+                trackName = japanese && (Bilingual || PublishedName) ? $"合成曲名{i}"
                     : japanese && variant is "ep-catalog-suffix" or "conflicting-release-kinds" ? $"仮題{i}" : t.Title,
                 artistName = t.Artist, collectionName = japanese && Bilingual ? NativeAlbum + " - EP" : appleAlbum,
                 trackTimeMillis = (long)t.DurationMs!.Value, discNumber = 1, trackNumber = i + 1
@@ -175,26 +191,29 @@ public sealed class TranslatedTitleReleaseTests
             var songs = Tracks.Select((t, i) => (object)new
             {
                 id = NetEaseSong + i,
-                name = i == 1 && variant is "same-script-mismatch" or "bilingual-title" ? "Unrelated Fixture Name"
+                name = i == 1 && variant is "same-script-mismatch" or "bilingual-title" or "published-label-title" ? "Unrelated Fixture Name"
                     : (creditedTitles ? $"Fixture Title {i}" : $"合成曲名{i}") + SourceAnnotation(i),
                 artists = new[] { new { name = creditedTitles ? "合成ボーカル" : Artist } },
                 duration = t.DurationMs + (variant == "different-recording-length" && i == 1 ? 175
-                    : !creditedTitles && !Bilingual && (i == 5 || variant == "second-edit" && i == 1) ? 4800 : 45),
+                    : !creditedTitles && !Bilingual && !PublishedName && (i == 5 || variant == "second-edit" && i == 1) ? 4800 : 45),
                 album = new { id = NetEaseAlbum, name = sourceAlbum },
                 disc = "1", position = variant == "ep-catalog-suffix" && !numberedEndpoint ? 1
                     : variant == "legacy-no-positions" && !numberedEndpoint ? 0
-                    : (variant is "reordered" or "bilingual-position" || variant == "legacy-conflicting-positions" && !numberedEndpoint) && i < 2 ? 2 - i : i + 1
+                    : (variant is "reordered" or "bilingual-position" or "published-label-order"
+                        || variant == "legacy-conflicting-positions" && !numberedEndpoint) && i < 2 ? 2 - i : i + 1
             }).ToArray();
             var album = new { id = NetEaseAlbum, name = sourceAlbum, size = Tracks.Length,
                 publishTime = variant == "unknown-release-date" ? 0L
-                    : creditedTitles || Bilingual && variant != "bilingual-date" ? 1577923200000L : 1579046400000L,
+                    : creditedTitles || Bilingual && variant != "bilingual-date" || PublishedName && variant != "published-label-date"
+                        ? 1577923200000L : 1579046400000L,
                 artist = new { name = variant == "different-album-artist" ? "Other Fixture Artist" : Artist }, songs };
             if (uri.AbsolutePath == $"/api/album/{NetEaseAlbum}" || numberedEndpoint) return new { code = 200, album };
             if (uri.Query.Contains("type=10", StringComparison.Ordinal))
             {
                 string query = Uri.UnescapeDataString(uri.Query);
                 if (creditedTitles && query.Contains("(feat.", StringComparison.Ordinal)
-                    || Bilingual && !query.StartsWith("?s=" + NativeAlbum + "&", StringComparison.Ordinal))
+                    || Bilingual && !query.StartsWith("?s=" + NativeAlbum + "&", StringComparison.Ordinal)
+                    || PublishedName && !query.StartsWith("?s=" + Album + "&", StringComparison.Ordinal))
                     return new { code = 200, result = new { albumCount = 0, albums = Array.Empty<object>() } };
                 return new { code = 200, result = new { albumCount = 1, albums = new[] { album } } };
             }

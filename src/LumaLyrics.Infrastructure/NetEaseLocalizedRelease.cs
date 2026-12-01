@@ -111,7 +111,8 @@ public sealed partial class NetEaseTranslationProvider
                 catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
                 if(apple is null)return default;
                 if(requireMemberAlbumName && UniformLocalAlbumName(apple.Localized) is null
-                    && AppleReleaseCatalog.BilingualReleaseName(apple.Localized.Name) is null)return new(null,false,apple);
+                    && AppleReleaseCatalog.BilingualReleaseName(apple.Localized.Name) is null
+                    && MatchRules.CatalogAlbumMatches(apple.Published.Name,apple.Localized.Name))return new(null,false,apple);
 
                 // Reuse evidence for the verified Apple edition. A track absent from the
                 // cached Apple album can still resolve through the normal catalog search.
@@ -202,6 +203,11 @@ public sealed partial class NetEaseTranslationProvider
             choices=await SearchReleaseNameAsync(apple,AppleReleaseCatalog.AlbumSearchName(names.Native),token);
             verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
         }
+        if(verified is {Count:0} && localized.Count>=5 && !MatchRules.CatalogAlbumMatches(apple.Published.Name,localized.Name))
+        {
+            choices=await SearchReleaseNameAsync(apple,AppleReleaseCatalog.AlbumSearchName(apple.Published.Name),token);
+            verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+        }
         if(verified is null or {Count:>0} || UniformLocalAlbumName(localized) is not {} memberAlbum)return verified??[];
 
         // The album header can be romanized even when every member gives the same local name.
@@ -224,6 +230,7 @@ public sealed partial class NetEaseTranslationProvider
         {
             // Some legacy values are release positions rather than track numbers within the disc.
             bool needsDiscNumbers=SameLiveCastRelease(apple.Localized,choice) || SameBilingualRelease(apple.Localized,choice)
+                || SamePublishedAlbumRelease(apple,choice)
                 || SameOrdinaryRelease(apple,choice) && AppleReleaseCatalog.HasExtendedPlaySuffix(apple.Localized.Name)
                     && !AppleReleaseCatalog.HasExtendedPlaySuffix(choice.Name);
             using var detail=needsDiscNumbers
@@ -272,7 +279,12 @@ public sealed partial class NetEaseTranslationProvider
     static bool SameRelease(AppleLocalizedRelease apple,CatalogAlbum other)
         =>other.Count==apple.Localized.Count && (SameOrdinaryRelease(apple,other) || SameReleaseWithCredits(apple,other)
             || SameLiveCastRelease(apple.Localized,other) || SameBilingualRelease(apple.Localized,other)
-            || SameSoundtrackCastRelease(apple.Localized,other) || SameDigitalRelease(apple.Localized,other));
+            || SameSoundtrackCastRelease(apple.Localized,other) || SameDigitalRelease(apple.Localized,other)
+            || SamePublishedAlbumRelease(apple,other));
+
+    static bool SamePublishedAlbumRelease(AppleLocalizedRelease apple,CatalogAlbum other)
+        =>other.Count>=5 && NetEaseBilingualAlbumEvidence.HasCompatiblePublishedAlbum(apple.Published.Name,apple.Localized.Name,
+            other.Name,apple.Localized.Artist,other.Artist,apple.Localized.Released,other.Released);
 
     static bool SameDigitalRelease(AppleCatalogAlbum apple,CatalogAlbum other)
         =>other.Count>=5 && NetEaseReleaseCreditEvidence.HasCompatibleDigitalAlbum(apple.Name,other.Name,apple.Artist,other.Artist,
@@ -318,7 +330,8 @@ public sealed partial class NetEaseTranslationProvider
         if(differentAlbumCredits && !exactPositions)return [];
         if(differentAlbumCredits && SameLiveCastRelease(apple.Localized,album))return ConfirmLiveCastAlbum(apple,album,ordered);
         if(differentAlbumCredits && SameSoundtrackCastRelease(apple.Localized,album))return ConfirmSoundtrackCastAlbum(apple,album,ordered);
-        bool bilingualAlbum=differentAlbumCredits && SameBilingualRelease(apple.Localized,album);
+        bool publishedAlbum=differentAlbumCredits && SamePublishedAlbumRelease(apple,album);
+        bool bilingualAlbum=differentAlbumCredits && (publishedAlbum || SameBilingualRelease(apple.Localized,album));
         bool digitalAlbum=differentAlbumCredits && SameDigitalRelease(apple.Localized,album);
         bool closeDates=ReleaseDatesClose(apple.Localized,album);
         int durationTolerance=exactPositions && closeDates?2000:1000;
@@ -382,7 +395,7 @@ public sealed partial class NetEaseTranslationProvider
                 CreditDisplay=differentAlbumCredits && !bilingualAlbum?new(apple.Localized.Artist,album.Artist,
                     apple.Localized.Released,album.Released,i,fullTimings!){DigitalRelease=digitalAlbum}:null,
                 BilingualAlbum=bilingualAlbum?new(apple.Localized.Name,apple.Localized.Artist,album.Artist,
-                    apple.Localized.Released,album.Released,i,fullTimings!):null,
+                    apple.Localized.Released,album.Released,i,fullTimings!){PublishedAlbum=publishedAlbum?apple.Published.Name:null}:null,
                 ApplePublished=apple.Published.Id==apple.Localized.Id?null:new(apple.Published.Id,published.Id)
             };
             // Edition comparison allows rounding and fades on neighbouring tracks.
