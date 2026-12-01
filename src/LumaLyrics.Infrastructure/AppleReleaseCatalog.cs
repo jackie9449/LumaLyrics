@@ -183,6 +183,7 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
 
     async Task<AppleLocalizedRelease?> SearchAsync(Track track,bool chinese,bool featured,CancellationToken token)
     {
+        bool trackGuest=NetEaseReleaseCreditEvidence.WithoutFeaturing(track.Title)!=track.Title;
         string songTerm=Uri.EscapeDataString(track.Title+" "+track.Artist);
         var usSongs=await SearchSongsAsync(songTerm,Us,token);
         var singles=usSongs.Where(s=>CatalogRecordingMatch.MatchesLocal(track,s.Track,s.Track)).ToArray();
@@ -198,7 +199,8 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
         AlbumAnchor? anchor=singles.Length==1?new(singles[0].AlbumId,singles[0]):null;
         AppleCatalogAlbum? published=null;
         string? missingStorefront=null;
-        foreach(string storefront in chinese?ChineseStorefronts:featured?FeaturedReleaseStorefronts:JapaneseStorefronts)
+        var storefronts=chinese && !trackGuest?ChineseStorefronts:featured || chinese?FeaturedReleaseStorefronts:JapaneseStorefronts;
+        foreach(string storefront in storefronts)
         {
             AppleCatalogSong? displayName=null;
             if(anchor is null)
@@ -220,6 +222,12 @@ internal sealed partial class AppleReleaseCatalog : IDisposable
             var native=await GetAlbumAsync(anchor.AlbumId,storefront,token);
             if(native is null)missingStorefront??=storefront;
             if(VerifyRelease(track,published,WithSearchNames(native,displayName),anchor.Song) is {} release)return release;
+            if(native is null && trackGuest && storefront==Japan && published is {Count:>=5,Released:not null})
+            {
+                var alternate=await FindAlternateStorefrontEditionAsync(track,published,anchor.Published,storefront,token);
+                if(alternate is not null)return alternate;
+                missingStorefront=null;
+            }
 
             // A fallback storefront can also have a different name in search and lookup.
             if(native is not null && displayName is null && (chinese || hasNativeText) && anchor.Song is {} song

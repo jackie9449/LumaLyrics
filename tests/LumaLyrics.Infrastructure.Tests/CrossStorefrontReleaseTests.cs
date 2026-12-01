@@ -16,6 +16,7 @@ public sealed class CrossStorefrontReleaseTests
     [InlineData("bilingual-album-shared-duration", true)]
     [InlineData("bilingual-album-target-duration", false)]
     [InlineData("wrong-bilingual-album", false)]
+    [InlineData("featured-japanese-edition", true)]
     [InlineData("different-album", false)]
     [InlineData("different-artist", false)]
     [InlineData("different-date", false)]
@@ -26,13 +27,15 @@ public sealed class CrossStorefrontReleaseTests
     public async Task RegionalIdsCanDifferWhenTheEntireAppleReleaseAgrees(string variant, bool matched)
     {
         using var catalog = new AppleReleaseCatalog(new Handler(variant));
-        var release = await catalog.FindAsync(Local, default);
+        bool featured = variant == "featured-japanese-edition";
+        var track = featured ? Local with { Title = Local.Title + " (feat. Fixture Singer)" } : Local;
+        var release = await catalog.FindAsync(track, default, preferChinese: featured);
         Assert.Equal(matched, release is not null);
         if (matched)
         {
             Assert.Equal(PublishedAlbum, release!.Published.Id);
             Assert.Equal(AlternateAlbum, release.Localized.Id);
-            Assert.Equal("合成曲名1", release.FindDistinctRecording(Local)!.Value.Localized.Title);
+            Assert.Equal(featured ? "合成曲名1 (feat. 合成歌手)" : "合成曲名1", release.FindDistinctRecording(track)!.Value.Localized.Title);
             if (variant == "bilingual-album-shared-duration")
             {
                 var ambiguous = Local with { Title = "Fixture Track 2", DurationMs = 185000 };
@@ -80,8 +83,10 @@ public sealed class CrossStorefrontReleaseTests
         object Song(long id, int index) => new
         {
             kind = "song", collectionId = id, trackId = id * 100 + index, artistName = Artist, collectionName = AlbumName(id),
-            trackName = id == PublishedAlbum ? $"Fixture Track {index}" : $"合成曲名{index}"
-                + (variant == "different-version" && index == 2 ? " (Demo)" : ""),
+            trackName = (id == PublishedAlbum ? $"Fixture Track {index}" : $"合成曲名{index}")
+                + (variant == "different-version" && id != PublishedAlbum && index == 2 ? " (Demo)" : "")
+                + (variant == "featured-japanese-edition" && index == 1
+                    ? id == PublishedAlbum ? " (feat. Fixture Singer)" : " (feat. 合成歌手)" : ""),
             discNumber = 1, trackNumber = id != PublishedAlbum && variant == "different-order" && index <= 2 ? 3 - index : index,
             trackTimeMillis = 180000 + DurationIndex(index) * 5000 + (id != PublishedAlbum && variant == "different-duration" && index == 2 ? 1 : 0)
         };

@@ -7,7 +7,7 @@
 ## 建立基线与查证
 
 - [x] 用 SQLite 备份 API 读取实际歌词库，在副本用 `LyricsRepository.SyncLibrary` 对齐当前资料库成员。通过 `FindReadOnly`、`LibraryPrefetcher.QualityOf` 和 `LrcParser` 确认已有动态、静态、已确认纯音乐和缺词。
-- [ ] 按缺词原因抽 100 首。记录抽样口径和实际组数。独立查阅 LRCLIB、网易云与发行目录，按来源 ID、艺人、发行、录音版本、时长和原词时间标签核对，逐曲保留证据与判断。搜索无果只说明已查来源的结果。
+- [x] 首轮按缺词原因抽 100 首。记录抽样口径和实际组数。独立查阅 LRCLIB、网易云与发行目录，按来源 ID、艺人、发行、录音版本、时长和原词时间标签核对，逐曲保留证据与判断。搜索无果只说明已查来源的结果。
 
 ## 修复与真实验证
 
@@ -18,6 +18,6 @@
 
 ## 现场全本的集体卡司署名
 
-- [ ] 在 `tests/LumaLyrics.Infrastructure.Tests/LiveCastReleaseTests.cs` 模拟同一现场全本用逐曲演员署名和集体卡司署名发行的情况。完整曲序与时长相符且至少有一首记录相同的具名演员时应通过。覆盖日期冲突、演出地冲突、缺具名演员、有时长变化及不相符的曲名。
-- [ ] 在 `NetEaseLocalizedRelease.cs` 调用新的 `NetEaseLiveCastReleaseEvidence`。只忽略与来源发行艺人精确一致的明确卡司括注，现场标记仍需吻合。所有曲序和时长必须相符，最多一首标签不一致且该首不采用。持久化独立发行与具名曲目证据，匹配策略升至 23。
-- [ ] 以当前资料库隔离副本走 `PlaybackCoordinator.PrepareWorkspaceAsync` 复测整张发行的缺词成员。核对自动新增歌词的来源 ID、时间标签和保存原文。按相同批量入口进行全库复测。
+- [x] 在 `tests/LumaLyrics.Infrastructure.Tests/LiveCastReleaseTests.cs` 模拟同一现场全本用逐曲演员署名和集体卡司署名发行的情况。完整曲序与时长相符且至少有一首记录相同的具名演员时应通过。覆盖日期冲突、演出地冲突、缺具名演员、有时长变化及不相符的曲名。
+- [x] 在 `NetEaseLocalizedRelease.cs` 调用新的 `NetEaseLiveCastReleaseEvidence`。只忽略与来源发行艺人精确一致的明确卡司括注，现场标记仍需吻合。所有曲序和时长必须相符，最多一首标签不一致且该首不采用。持久化独立发行与具名曲目证据，匹配策略升至 23。
+- [x] 以当前资料库隔离副本走 `PlaybackCoordinator.PrepareWorkspaceAsync` 复测整张发行的缺词成员。核对自动新增歌词的来源 ID、时间标签和保存原文。按相同批量入口进行全库复测。

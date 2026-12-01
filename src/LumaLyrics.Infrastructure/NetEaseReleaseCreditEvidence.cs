@@ -8,7 +8,7 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     DateOnly? AppleReleased, DateOnly? SourceReleased, int TrackIndex, NetEaseAlbumTrackTiming[] Positions)
 {
     const RegexOptions CreditOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-    const string FeaturedArtist = @"(?:feat\.?|featuring|ft\.?)\s+(?:[^()\[\]]|\([^()\[\]]+\))+";
+    const string FeaturedArtist = @"(?:feat\.?|featuring|ft\.?)\s+(?<artist>(?:[^()\[\]]|\([^()\[\]]+\))+?)";
 
     [GeneratedRegex(@"(?:\(\s*" + FeaturedArtist + @"\)|\[\s*" + FeaturedArtist + @"\])\s*\z", CreditOptions)]
     private static partial Regex FeaturedSuffix();
@@ -20,10 +20,14 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     private static partial Regex CollaborationCreditSeparator();
 
     internal static string WithoutFeaturing(string name)
+        => WithoutFeaturing(name, out _);
+
+    internal static string WithoutFeaturing(string name, out string artist)
     {
         string normalized = name.Normalize(NormalizationForm.FormKC);
         var suffix = FeaturedSuffix().Match(normalized);
-        return suffix.Success && suffix.Index > 0 ? normalized[..suffix.Index].TrimEnd() : name;
+        artist = suffix.Success && suffix.Index > 0 ? suffix.Groups["artist"].Value.Trim() : "";
+        return artist.Length > 0 ? normalized[..suffix.Index].TrimEnd() : name;
     }
 
     internal static bool HasCompatibleAlbum(string appleAlbum, string sourceAlbum, string appleArtist, string sourceArtist,

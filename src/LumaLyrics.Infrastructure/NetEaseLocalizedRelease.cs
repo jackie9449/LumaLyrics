@@ -20,6 +20,8 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
     public NetEaseLiveCastReleaseEvidence? LiveCast { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NetEaseBilingualAlbumEvidence? BilingualAlbum { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NetEaseFeaturedReleaseEvidence? FeaturedTrack { get; init; }
 
     internal CatalogRecordingMatch? Confirm(LyricsCandidate candidate,long? albumId)
     {
@@ -28,13 +30,14 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
             || !ValidNames(Published) || !ValidNames(Japanese) || !ValidNames(Source))return null;
         if(ApplePublished is { } apple && (apple.ReleaseId<=0 || apple.ReleaseId==AppleReleaseId || apple.SongId<=0
             || Published.DurationMs!=Japanese.DurationMs))return null;
-        bool namesMatch=(TranslatedTitle,CreditDisplay,LiveCast,BilingualAlbum) switch
+        bool namesMatch=(TranslatedTitle,CreditDisplay,LiveCast,BilingualAlbum,FeaturedTrack) switch
         {
-            (null,null,null,null)=>SameReleasedTrack(Japanese,Source),
-            ({ } translated,null,null,null)=>translated.Confirms(Japanese,Source,TrackCount,ApplePublished is null?Published:null),
-            (null,{ } credits,null,null)=>credits.Confirms(Japanese,Source,TrackCount),
-            (null,null,{ } cast,null)=>cast.Confirms(Japanese,Source,TrackCount),
-            (null,null,null,{ } bilingual)=>bilingual.Confirms(Published,Japanese,Source,TrackCount),
+            (null,null,null,null,null)=>SameReleasedTrack(Japanese,Source),
+            ({ } translated,null,null,null,null)=>translated.Confirms(Japanese,Source,TrackCount,ApplePublished is null?Published:null),
+            (null,{ } credits,null,null,null)=>credits.Confirms(Japanese,Source,TrackCount),
+            (null,null,{ } cast,null,null)=>cast.Confirms(Japanese,Source,TrackCount),
+            (null,null,null,{ } bilingual,null)=>bilingual.Confirms(Published,Japanese,Source,TrackCount),
+            (null,null,null,null,{ } featured)=>featured.Confirms(Japanese,Source,TrackCount),
             _=>false
         };
         if(!namesMatch
@@ -157,7 +160,8 @@ public sealed partial class NetEaseTranslationProvider
         return preferChinese || fields.Any(HasLocalizedCue) || NetEaseReleaseCreditEvidence.WithoutFeaturing(track.Album)!=track.Album
             || plausible.Any(hint=>HasNativeText(hint.Title) || HasNativeText(hint.Artist) || HasNativeText(hint.Album))
             || fields.Count(value=>JapaneseKana.SearchKatakana(value) is not null)>=2 || HasSharedWithCredit(track)
-            || NetEaseLiveCastReleaseEvidence.IsFullLiveRelease(track.Album) || AppleReleaseCatalog.HasExtendedPlaySuffix(track.Album);
+            || NetEaseLiveCastReleaseEvidence.IsFullLiveRelease(track.Album) || AppleReleaseCatalog.HasExtendedPlaySuffix(track.Album)
+            || NetEaseReleaseCreditEvidence.WithoutFeaturing(track.Title)!=track.Title;
     }
 
     static bool HasSharedWithCredit(Track track)
@@ -229,6 +233,7 @@ public sealed partial class NetEaseTranslationProvider
                 continue;
             var songs=ParseSongs(parent,trackCount);
             var matches=ConfirmAlbum(apple,album,songs);
+            if(matches.Count==0 && SameOrdinaryRelease(apple,album))matches=ConfirmFeaturedAlbum(apple,album,songs);
             if(matches.Count==0)continue;
             if(verified.Count>0)return null;
             verified=matches;
@@ -366,6 +371,47 @@ public sealed partial class NetEaseTranslationProvider
             };
             // Edition comparison allows rounding and fades on neighbouring tracks.
             // A track can only be used when its own stricter duration and credit checks pass.
+            if(proof.Confirm(source.Candidate,source.AlbumId) is {} match)
+                verified.Add(source with{Candidate=source.Candidate with{CatalogMatch=match},ReleaseEvidence=proof});
+        }
+        return verified;
+    }
+
+    static IReadOnlyList<CatalogSong> ConfirmFeaturedAlbum(AppleLocalizedRelease apple,CatalogAlbum album,IReadOnlyList<CatalogSong> songs)
+    {
+        var localized=apple.Localized;
+        if(songs.Count!=localized.Count || songs.Count<5 || songs.Select(song=>song.Candidate.Id).Distinct().Count()!=songs.Count
+            || !CatalogRecordingMatch.SameName(localized.Artist,album.Artist)
+            || localized.Released is not {} released || album.Released is not {} issued || Math.Abs(released.DayNumber-issued.DayNumber)>7)
+            return [];
+
+        var ordered=songs.OrderBy(song=>song.Disc).ThenBy(song=>song.Number).ToArray();
+        var timings=new NetEaseAlbumTrackTiming[ordered.Length];
+        for(int i=0;i<ordered.Length;i++)
+        {
+            var current=localized.Songs[i];
+            var source=ordered[i];
+            var recording=source.Candidate.Track;
+            if(source.AlbumId!=album.Id || source.Disc!=current.Disc || source.Number!=current.Number
+                || recording.DurationMs is not >0 || !MatchRules.CatalogAlbumMatches(current.Track.Album,recording.Album)
+                || !NetEaseFeaturedReleaseEvidence.SameBaseTitle(current.Track,recording))return [];
+            timings[i]=new(current.Disc,current.Number,current.Track.DurationMs!.Value,recording.DurationMs.Value);
+        }
+        if(!NetEaseAlbumTrackTiming.HasMatchingTimings(timings,allowedOutliers:0))return [];
+
+        var verified=new List<CatalogSong>();
+        for(int i=0;i<ordered.Length;i++)
+        {
+            var source=ordered[i];
+            var current=localized.Songs[i];
+            var published=apple.Published.Songs[i];
+            if(!apple.HasDistinctDuration(published.Track.DurationMs))continue;
+            var proof=new NetEaseReleaseEvidence(localized.Id,current.Id,album.Id,source.Candidate.Id,
+                album.Count,published.Track,current.Track,source.Candidate.Track)
+            {
+                FeaturedTrack=new(album.Artist,released,issued,i,timings),
+                ApplePublished=apple.Published.Id==localized.Id?null:new(apple.Published.Id,published.Id)
+            };
             if(proof.Confirm(source.Candidate,source.AlbumId) is {} match)
                 verified.Add(source with{Candidate=source.Candidate with{CatalogMatch=match},ReleaseEvidence=proof});
         }
