@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LumaLyrics.Core;
 
 namespace LumaLyrics.Infrastructure;
@@ -14,11 +16,25 @@ public sealed record NetEaseAudioFile(long SongId, string Md5, int Bitrate, long
         && Bitrate == other.Bitrate && Size == other.Size && DurationMs == other.DurationMs;
 }
 
-public sealed record NetEaseSameAudioEvidence(long SourceAlbumId, Track Source, NetEaseReleaseEvidence Reference,
+public sealed partial record NetEaseSameAudioEvidence(long SourceAlbumId, Track Source, NetEaseReleaseEvidence Reference,
     NetEaseAudioFile ReferenceFile, NetEaseAudioFile SourceFile)
 {
+    [GeneratedRegex(@"(?:\s*\(\s*(?<artist>[^()]+?)\s+self[\s-]+cover\s+ver(?:sion)?\.?\s*\)|\s+(?<artist>[^\s()]+?)\s*self[\s-]+cover\s+ver(?:sion)?\.?)\s*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SelfCoverSuffix();
+
+    internal static string TitleForIdenticalFileLookup(Track track)
+    {
+        if (string.IsNullOrWhiteSpace(track.Title)) return track.Title ?? "";
+        string title = track.Title.Normalize(NormalizationForm.FormKC);
+        var label = SelfCoverSuffix().Match(title);
+        return label.Success && label.Index > 0 && CatalogRecordingMatch.SameName(track.Artist, label.Groups["artist"].Value)
+            ? title[..label.Index].TrimEnd() : track.Title;
+    }
+
     internal static bool SameRecordingLabels(Track reference, Track source)
-        => CatalogRecordingMatch.SameName(reference.Title, source.Title)
+        => (CatalogRecordingMatch.SameName(reference.Title, source.Title)
+            || CatalogRecordingMatch.SameName(TitleForIdenticalFileLookup(reference), source.Title))
             && MatchRules.ArtistCreditsCover(reference.Artist, source.Artist, 0)
             && MatchRules.SameRecordingVersion(reference, source)
             && CatalogRecordingMatch.PlausibleDuration(reference.DurationMs, source.DurationMs);
@@ -47,7 +63,7 @@ public sealed partial class NetEaseTranslationProvider
         CancellationToken token)
     {
         var original = reference.Source;
-        string search = original.Title + " " + ManualLyricsSearch.CleanArtist(original.Artist);
+        string search = NetEaseSameAudioEvidence.TitleForIdenticalFileLookup(original) + " " + ManualLyricsSearch.CleanArtist(original.Artist);
         var candidates = (await SearchSongsAsync(search, token))
             .Where(song => song.AlbumId is > 0 && song.Candidate.Id != reference.SourceSongId
                 && NetEaseSameAudioEvidence.SameRecordingLabels(original, song.Candidate.Track))

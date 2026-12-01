@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LumaLyrics.Core;
 
@@ -19,6 +20,12 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     [GeneratedRegex(@"\s+vs\.?\s+|\s*[×✕]\s*", CreditOptions)]
     private static partial Regex CollaborationCreditSeparator();
 
+    [GeneratedRegex(@"\s+配信盤\s*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DigitalSuffix();
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DigitalRelease { get; init; }
+
     internal static string WithoutFeaturing(string name)
         => WithoutFeaturing(name, out _);
 
@@ -37,6 +44,12 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
             && (SameNameIgnoringUnlistedGuest(appleAlbum, sourceAlbum)
                 || MatchesAlbumWithoutWithCredit(appleAlbum, sourceAlbum, out _))
             && SharesPrimaryArtist(appleArtist, sourceArtist);
+
+    internal static bool HasCompatibleDigitalAlbum(string appleAlbum, string sourceAlbum, string appleArtist, string sourceArtist,
+        DateOnly? appleReleased, DateOnly? sourceReleased)
+        => appleReleased is { } released && sourceReleased is { } issued && Math.Abs(released.DayNumber - issued.DayNumber) <= 1
+            && CatalogRecordingMatch.SameName(appleArtist, sourceArtist) && DigitalSuffix().Match(sourceAlbum) is { Success: true } suffix
+            && CatalogRecordingMatch.SameName(appleAlbum, sourceAlbum[..suffix.Index]);
 
     internal static string WithoutWithCredit(string name, out string artist)
     {
@@ -82,7 +95,10 @@ public sealed partial record NetEaseReleaseCreditEvidence(string AppleAlbumArtis
     }
 
     internal bool Confirms(Track apple, Track source, int trackCount)
-        => HasCompatibleAlbum(apple.Album, source.Album, AppleAlbumArtist, SourceAlbumArtist, AppleReleased, SourceReleased)
-            && HasCompatibleTitle(apple, source)
+        => (DigitalRelease
+            ? HasCompatibleDigitalAlbum(apple.Album, source.Album, AppleAlbumArtist, SourceAlbumArtist, AppleReleased, SourceReleased)
+                && NetEaseBilingualAlbumEvidence.SameTrack(apple, source)
+            : HasCompatibleAlbum(apple.Album, source.Album, AppleAlbumArtist, SourceAlbumArtist, AppleReleased, SourceReleased)
+                && HasCompatibleTitle(apple, source))
             && NetEaseAlbumTrackTiming.ConfirmsPosition(Positions, trackCount, TrackIndex, apple, source, allowedOutliers: 0);
 }

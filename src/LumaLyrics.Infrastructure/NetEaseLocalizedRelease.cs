@@ -272,7 +272,11 @@ public sealed partial class NetEaseTranslationProvider
     static bool SameRelease(AppleLocalizedRelease apple,CatalogAlbum other)
         =>other.Count==apple.Localized.Count && (SameOrdinaryRelease(apple,other) || SameReleaseWithCredits(apple,other)
             || SameLiveCastRelease(apple.Localized,other) || SameBilingualRelease(apple.Localized,other)
-            || SameSoundtrackCastRelease(apple.Localized,other));
+            || SameSoundtrackCastRelease(apple.Localized,other) || SameDigitalRelease(apple.Localized,other));
+
+    static bool SameDigitalRelease(AppleCatalogAlbum apple,CatalogAlbum other)
+        =>other.Count>=5 && NetEaseReleaseCreditEvidence.HasCompatibleDigitalAlbum(apple.Name,other.Name,apple.Artist,other.Artist,
+            apple.Released,other.Released);
 
     static bool SameSoundtrackCastRelease(AppleCatalogAlbum apple,CatalogAlbum other)
         =>other.Count>=5 && NetEaseSoundtrackCastEvidence.HasCompatibleAlbum(apple.Name,other.Name,apple.Artist,other.Artist,
@@ -315,6 +319,7 @@ public sealed partial class NetEaseTranslationProvider
         if(differentAlbumCredits && SameLiveCastRelease(apple.Localized,album))return ConfirmLiveCastAlbum(apple,album,ordered);
         if(differentAlbumCredits && SameSoundtrackCastRelease(apple.Localized,album))return ConfirmSoundtrackCastAlbum(apple,album,ordered);
         bool bilingualAlbum=differentAlbumCredits && SameBilingualRelease(apple.Localized,album);
+        bool digitalAlbum=differentAlbumCredits && SameDigitalRelease(apple.Localized,album);
         bool closeDates=ReleaseDatesClose(apple.Localized,album);
         int durationTolerance=exactPositions && closeDates?2000:1000;
         var durationDifferences=new double[ordered.Length];
@@ -327,7 +332,7 @@ public sealed partial class NetEaseTranslationProvider
             var recording=source.Candidate.Track;
             if(source.AlbumId!=album.Id || string.IsNullOrWhiteSpace(recording.Artist)
                 || recording.DurationMs is not >0 || !double.IsFinite(recording.DurationMs.Value))return [];
-            if(bilingualAlbum)
+            if(bilingualAlbum || digitalAlbum)
             {
                 if(!NetEaseBilingualAlbumEvidence.SameTrack(localized.Track,recording))return [];
             }
@@ -375,7 +380,7 @@ public sealed partial class NetEaseTranslationProvider
             {
                 TranslatedTitle=translatedTitles[i]?new(i,fullTimings!):null,
                 CreditDisplay=differentAlbumCredits && !bilingualAlbum?new(apple.Localized.Artist,album.Artist,
-                    apple.Localized.Released,album.Released,i,fullTimings!):null,
+                    apple.Localized.Released,album.Released,i,fullTimings!){DigitalRelease=digitalAlbum}:null,
                 BilingualAlbum=bilingualAlbum?new(apple.Localized.Name,apple.Localized.Artist,album.Artist,
                     apple.Localized.Released,album.Released,i,fullTimings!):null,
                 ApplePublished=apple.Published.Id==apple.Localized.Id?null:new(apple.Published.Id,published.Id)
