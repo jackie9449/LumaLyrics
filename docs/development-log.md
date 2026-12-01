@@ -2,6 +2,15 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-01 · 界面样式补齐、首句歌词过渡、主题动效节奏与矢量图标统一
+
+- 补齐样式与主题缺口：在 `ThemeManager` 新增按主题深浅区分且不参与换色动画的 `ErrorBrush`（深色 `#FF8A80` / 浅色 `#B3261E`），将 `AppearanceEditor` 校验提示改绑 `ErrorBrush` 并为 20×20 选色块启用 `ThemeIdentity.SuppressChrome` 与 `5px` 反馈圆角；`MainWindowTheme` 中「雾白」主题歌词面板阴影色改为读取 `ThemeManager.Current.Muted`；`ApplicationStyles.xaml` 新增隐式 `Expander` 样式与 `ControlTemplate`，接入 `AppMotion` 状态层与可旋转矢量展开箭头。
+- 修复主窗口首句歌词切入动画：重构 `MainWindow.StyleLyricLines` 增加 `boundaryTransition` 标记，`Tick()` 在 `-1 -> 0` 与 `0 -> -1` 边界切换时仅动画化受影响行并释放时钟，同时保留主题切换、封面换色与窗口尺寸变化时的全量重排样式刷新。
+- 清理渲染与动画冗余：移除 `AppMotion.Feedback` 中恒为 0 的 `TranslateTransform` 与无操作平滑调用（无原始变换时直接挂载 `ScaleTransform`）；将 `OverlaySurface` 的 `BlurEffect` 与预览透明度计算收敛至 `UpdatePreviewBackdrop()`，仅在预览场景启用玻璃模糊时创建/复用效果，真实悬浮窗保持 `Effect=null`。
+- 分化主题动效节奏并统一主应用矢量图标：在 `AppMotion.ProfileFor` 为 6 套应用主题配置区分化的反馈、按下与入场时长/位移（115–190ms / 55–85ms / 150–270ms）；新增 `VectorIconConverter`（`VectorIcons.cs`）与 4 套矢量模板，将主窗口标题栏、主/库/专辑/队列播控及 `ComboBox` 下拉箭头统一替换为矢量 `Path` 渲染（保留原有 `Content` 文本与 `PlayGlyph` 语义；悬浮歌词独立样式未改）。
+- 同步补充 `RuntimePerformanceVerification` 首句边界过渡校验与 `ApplicationDesignVerification` 的 `ErrorBrush`、`ProfileFor` 及 `Expander` 检查，并将 `AlbumPlaybackVerification.Search` 改为等待 `IsFiltering` 结束以避免固定 200ms 延迟竞态。
+- Release 构建 0 警告、0 错误；单元测试通过 Core 492/492、Infrastructure 999/999，共 1,491 项（0 失败、0 跳过）。隔离 `--verify-ui` 专项结果：`--verify-control-rendering` 328/328、`--verify-runtime-performance` 62/62（含 `firstLineBoundaryAnimatesAndSettles`）、`--verify-lyric-timing` 40/40、`--verify-overlay-transport` 101/101、`--verify-library-browser` 108/108；`--verify-application-design` 共 352 项布尔检查中 299 项通过（全部 `design.*`、`errorBrush`、`expander.*` 及 `motion.studio/bauhaus.distinctFromLiquid` 通过，其余 53 项为既有固定延迟 `AppMotion` 动画/焦点时序基线未通过）。目视抽查 `interaction-liquid.png`、`application-liquid.png`、`application-bauhaus.png`、`appearance-bauhaus-1040.png`、`timing-review-studio.png`、`music-library-liquid.png` 与 `albums-bauhaus.png` 渲染正常。真实 Apple Music 播放同步与实机窗口原生交互未在本次测试覆盖。
+
 ## 2026-12-01 · 歌曲列表批量标记纯音乐
 
 - 歌曲列表用 Ctrl 点击增减选择，用 Shift 点击选择连续范围。右键已选行可用「将所选 N 首标记为纯音乐」处理选中且尚未标记的录音。右键未选行时只处理该行，原选择保留。当前播放的录音标记后立即清空歌词。

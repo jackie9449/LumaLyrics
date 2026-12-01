@@ -62,6 +62,16 @@ public static class AppMotion
     internal static int ActiveFeedbackCount=>active.Count;
     internal static int ActiveEntranceCount=>moving.Count;
 
+    internal static (int FeedbackMs,int PressMs,int EntranceMs,double EntranceOffsetY) ProfileFor(string? themeId)=>themeId switch
+    {
+        "frost"    => (180,80,250,8),
+        "material" => (150,75,210,7),
+        "paper"    => (135,65,185,5),
+        "studio"   => (120,60,160,4),
+        "bauhaus"  => (115,55,150,4),
+        _          => (190,85,270,9)
+    };
+
     internal static void Configure(bool reduceMotion)
     {
         reduced=reduceMotion;
@@ -119,7 +129,6 @@ public static class AppMotion
         readonly List<DependencyPropertyDescriptor> watches=[];
         readonly Dictionary<(DependencyObject,DependencyProperty),int> versions=[];
         readonly ScaleTransform scale=new(1,1);
-        readonly TranslateTransform translate=new();
         Transform? originalTransform;
         FrameworkElement? transformSurface;
         Point originalOrigin;
@@ -151,11 +160,13 @@ public static class AppMotion
             if(control is DataGridRow)Watch(DataGridRow.IsSelectedProperty);
             control.ApplyTemplate();
             transformSurface=control is ButtonBase or Slider?control.Template?.FindName("InteractionVisual",control) as FrameworkElement:control is Thumb?control:null;
-            if(transformSurface is { } surface && !BindingOperations.IsDataBound(surface,UIElement.RenderTransformProperty) && surface.RenderTransform.Value.IsIdentity && !surface.RenderTransform.HasAnimatedProperties)
+            if(transformSurface is { } surface && !BindingOperations.IsDataBound(surface,UIElement.RenderTransformProperty) && surface.RenderTransform?.HasAnimatedProperties!=true)
             {
                 originalTransform=surface.RenderTransform;originalOrigin=surface.RenderTransformOrigin;
-                var group=new TransformGroup();if(originalTransform is not null && !originalTransform.Value.IsIdentity)group.Children.Add(originalTransform);
-                group.Children.Add(scale);group.Children.Add(translate);surface.SetCurrentValue(UIElement.RenderTransformProperty,group);surface.SetCurrentValue(UIElement.RenderTransformOriginProperty,new Point(.5,.5));ownsTransform=true;
+                Transform transform=scale;
+                if(originalTransform is not null && !originalTransform.Value.IsIdentity)
+                    transform=new TransformGroup{Children={originalTransform,scale}};
+                surface.SetCurrentValue(UIElement.RenderTransformProperty,transform);surface.SetCurrentValue(UIElement.RenderTransformOriginProperty,new Point(.5,.5));ownsTransform=true;
             }
             Update(true);
         }
@@ -188,8 +199,9 @@ public static class AppMotion
             bool usable=control.IsEnabled;
             bool down=usable && (pressed || control is ButtonBase{IsPressed:true} || control is Thumb{IsDragging:true} || control is SeekSlider{IsEditing:true} || control is Slider{IsMouseCaptureWithin:true});
             bool selected=GetIsSelected(control) || control is ToggleButton{IsChecked:true} or ListBoxItem{IsSelected:true} or ComboBoxItem{IsHighlighted:true} or TabItem{IsSelected:true} or ComboBox{IsDropDownOpen:true} or DataGridRow{IsSelected:true};
-            int duration=instant || !Allowed || !GetAnimationsEnabled(control) || !control.IsVisible?0:ThemeManager.Current.Id=="material"?150:190;
-            Smooth(control,HoverProperty,usable && hover?1:0,duration);Smooth(control,PressedProperty,down?1:0,Math.Min(duration,85));
+            var profile=ProfileFor(ThemeManager.Current.Id);
+            int duration=instant || !Allowed || !GetAnimationsEnabled(control) || !control.IsVisible?0:profile.FeedbackMs;
+            Smooth(control,HoverProperty,usable && hover?1:0,duration);Smooth(control,PressedProperty,down?1:0,Math.Min(duration,profile.PressMs));
             Smooth(control,FocusProperty,usable && control.IsKeyboardFocusWithin?1:0,duration);Smooth(control,SelectedProperty,selected?1:0,duration);
             Smooth(control,AvailabilityProperty,usable?1:.38,duration);
             if(ownsTransform)
@@ -198,7 +210,6 @@ public static class AppMotion
                 // Keep hover on the color layers; an inward press retains tactile feedback.
                 double size=control is Slider?(down?1.34:usable && hover?1.18:1):down?.975:usable && hover && control is Thumb?1.18:1;
                 Smooth(scale,ScaleTransform.ScaleXProperty,size,duration);Smooth(scale,ScaleTransform.ScaleYProperty,size,duration);
-                Smooth(translate,TranslateTransform.YProperty,0,duration);
             }
         }
         void Smooth(DependencyObject target,DependencyProperty property,double value,int milliseconds)
@@ -223,14 +234,15 @@ public static class AppMotion
         public void Start()
         {
             if(!Allowed){Finish();return;}
-            double fromOpacity=running?element.Opacity:0,fromY=running?offset.Y:9;
+            var profile=ProfileFor(ThemeManager.Current.Id);
+            double fromOpacity=running?element.Opacity:0,fromY=running?offset.Y:profile.EntranceOffsetY;
             if(!running)
             {
                 original=element.RenderTransform;opacity=element.Opacity;
                 var group=new TransformGroup();if(original is not null && !original.Value.IsIdentity)group.Children.Add(original);group.Children.Add(offset);element.SetCurrentValue(UIElement.RenderTransformProperty,group);
                 element.Unloaded+=Unloaded;running=true;moving.Add(this);
             }
-            int serial=++version;var duration=TimeSpan.FromMilliseconds(ThemeManager.Current.Id=="material"?210:270);
+            int serial=++version;var duration=TimeSpan.FromMilliseconds(profile.EntranceMs);
             element.BeginAnimation(UIElement.OpacityProperty,null);element.SetCurrentValue(UIElement.OpacityProperty,fromOpacity);offset.BeginAnimation(TranslateTransform.YProperty,null);offset.Y=fromY;
             var fade=new DoubleAnimation(fromOpacity,opacity,duration){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.HoldEnd};
             fade.Completed+=(_,_)=>{if(serial==version)Finish();};element.BeginAnimation(UIElement.OpacityProperty,fade);

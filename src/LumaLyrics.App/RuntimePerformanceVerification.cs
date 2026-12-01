@@ -65,6 +65,17 @@ public partial class MainWindow
                 checks["performance.completedLineClocksReleased"]=released;
                 checks["performance.mainLyricsIndependentOfOverlayAnimations"]=started && released &&
                     lyricBlocks[13].RenderTransform is ScaleTransform {ScaleX:1} && translationBlocks[13].Opacity==.95;
+                settings.ReduceMotion=true;
+                StyleLyricLines(-1,-1);
+                var untouchedRow=lyricBlocks[50].Foreground;
+                settings.ReduceMotion=false;
+                StyleLyricLines(-1,0,boundaryTransition:true);
+                bool firstLineStarted=Moving(lyricBlocks[0]) && lyricBlocks[0].Foreground.HasAnimatedProperties &&
+                    ReferenceEquals(untouchedRow,lyricBlocks[50].Foreground);
+                await Task.Delay(400);
+                checks["performance.firstLineBoundaryAnimatesAndSettles"]=firstLineStarted &&
+                    Settled(lyricBlocks[0]) && Settled(translationBlocks[0]) &&
+                    lyricBlocks[0].RenderTransform is ScaleTransform {ScaleX:1};
             }
             else checks["performance.animationCheckMode"]="System animations disabled; transition checks not exercised";
         }

@@ -9,7 +9,7 @@ public partial class MainWindow
 {
     async Task VerifyAlbumPlaybackAsync(MusicLibraryView browser,string directory,Dictionary<string,object?> checks,Func<IReadOnlyList<MusicAlbum>> played,Func<int> cancelled,Action<bool> unavailable,Func<IReadOnlyList<MusicLibrarySong>?>? managed=null)
     {
-        async Task Search(string text){browser.SearchBox.Text=text;await Task.Delay(200);UpdateLayout();}
+        async Task Search(string text){browser.SearchBox.Text=text;for(int attempt=0;attempt<100 && browser.IsFiltering;attempt++)await Task.Delay(20);UpdateLayout();}
         void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));
         Button AlbumPlay(string title)=>Descendants<Button>(browser.AlbumShelf).Single(b=>b.DataContext is MusicAlbum a && a.Title==title && AutomationProperties.GetName(b).StartsWith("播放专辑 · ",StringComparison.Ordinal));
         Button DetailPlay()=>Descendants<Button>(browser).Single(b=>AutomationProperties.GetName(b)=="播放当前专辑");

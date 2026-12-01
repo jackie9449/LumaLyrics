@@ -72,7 +72,8 @@ internal sealed partial class PlaybackQueueView:Grid
         SetupReordering(reorder);
         if(compact)
         {
-            BackButton.Content="＋";BackButton.ToolTip=UiText.T("打开音乐库选歌");AutomationProperties.SetName(BackButton,UiText.T("打开音乐库选歌"));RefreshButton.Content="\uE72C";RefreshButton.FontFamily=new("Segoe MDL2 Assets");RefreshButton.ToolTip=UiText.T("刷新播放列表");
+            BackButton.Content="＋";BackButton.ToolTip=UiText.T("打开音乐库选歌");AutomationProperties.SetName(BackButton,UiText.T("打开音乐库选歌"));RefreshButton.Content="\uE72C";RefreshButton.ToolTip=UiText.T("刷新播放列表");
+            RefreshButton.SetResourceReference(ContentControl.ContentTemplateProperty,"StrokeIconTemplate");
             foreach(var button in new[]{BackButton,RefreshButton}){button.Width=button.Height=28;button.MinWidth=0;button.Padding=new(0);button.Margin=new(button==RefreshButton?4:0,0,0,0);button.FontSize=12;}
             detail.FontSize=message.FontSize=10;message.Margin=new(0,0,0,10);empty.FontSize=12;empty.MaxWidth=180;
             currentCard.Padding=new(10);currentCard.CornerRadius=new(12);currentCard.Margin=new(0,0,0,14);currentCover.Width=currentCover.Height=34;currentCover.Margin=new(0,0,10,0);currentCover.Clip=new RectangleGeometry(new Rect(0,0,34,34),7,7);currentTitle.FontSize=13;currentArtist.FontSize=10;

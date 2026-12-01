@@ -42,19 +42,19 @@ internal static class ThemeManager
         // Give the main view an explicit palette scope while sharing the exact application
         // brushes with owned settings/dialogs, including their in-progress cover animations.
         if(applicationScope is not null)
-            foreach(string key in new[]{"TextBrush","MutedBrush","AccentBrush","AccentTextBrush","AccentSoftBrush","RaisedBrush","ControlBrush","HoverBrush","BorderBrush","GlowBrush","SecondaryGlowBrush","AmbientGlowBrush","AmbientSecondaryGlowBrush","ScrollThumbBrush","WindowBrush","PanelBrush","ArtworkBrush","SheenBrush","PanelRadius","SurfaceSheenOpacity","AmbientOpacity","ControlRadius","InputRadius","ItemRadius","CardRadius","InputBrush","RailBrush","PressedBrush","PrimaryFeedbackBrush","SwitchKnobBrush"})
+            foreach(string key in new[]{"TextBrush","ErrorBrush","MutedBrush","AccentBrush","AccentTextBrush","AccentSoftBrush","RaisedBrush","ControlBrush","HoverBrush","BorderBrush","GlowBrush","SecondaryGlowBrush","AmbientGlowBrush","AmbientSecondaryGlowBrush","ScrollThumbBrush","WindowBrush","PanelBrush","ArtworkBrush","SheenBrush","PanelRadius","SurfaceSheenOpacity","AmbientOpacity","ControlRadius","InputRadius","ItemRadius","CardRadius","InputBrush","RailBrush","PressedBrush","PrimaryFeedbackBrush","SwitchKnobBrush"})
                 applicationScope[key]=System.Windows.Application.Current.Resources[key];
     }
 
     static void Populate(ResourceDictionary resources,AppTheme t,bool animate=false)
     {
         foreach (var (key, color) in new (string, string)[] {
-            ("TextBrush",t.Text), ("MutedBrush",t.Muted), ("AccentBrush",t.Accent),
+            ("TextBrush",t.Text), ("ErrorBrush",t.IsDark?"#FF8A80":"#B3261E"), ("MutedBrush",t.Muted), ("AccentBrush",t.Accent),
             ("AccentTextBrush",t.AccentText), ("AccentSoftBrush",t.AccentSoft),
             ("RaisedBrush",t.Raised), ("ControlBrush",t.Control), ("HoverBrush",t.Hover),
             ("BorderBrush",t.Border), ("GlowBrush",t.Glow), ("SecondaryGlowBrush",t.GlowSecondary),
             ("ScrollThumbBrush",t.Id=="material"?"#A79AB9":t.IsDark?t.Muted:t.Accent) })
-            ReplaceBrush(resources,key,Solid(color),animate && key is not ("TextBrush" or "MutedBrush" or "AccentBrush" or "AccentTextBrush" or "ScrollThumbBrush"));
+            ReplaceBrush(resources,key,Solid(color),animate:animate && key is not ("TextBrush" or "ErrorBrush" or "MutedBrush" or "AccentBrush" or "AccentTextBrush" or "ScrollThumbBrush"));
         ReplaceBrush(resources,"AmbientGlowBrush",AmbientGlow(t.Glow),animate);
         ReplaceBrush(resources,"AmbientSecondaryGlowBrush",AmbientGlow(t.GlowSecondary),animate);
         ReplaceBrush(resources,"WindowBrush",t.Id is "liquid" or "frost"?Gradient(t.WindowStart,t.WindowEnd):Solid(t.WindowStart),animate);

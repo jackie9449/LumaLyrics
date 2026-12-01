@@ -21,7 +21,7 @@ public partial class MainWindow
         NavigationShell.BorderThickness=d.Id is "frost" or "material"?new(0):new(0,0,1,0);
         PlaybackHeader.Margin=new(0,0,0,d.Id=="paper"?24:20);
         LyricsPanel.BorderThickness=d.Id switch{"frost" or "material"=>new(0),"paper"=>new(1,0,0,0),"bauhaus"=>new(1.5),_=>new(1)};
-        LyricsPanel.Effect=d.Id=="frost"?new DropShadowEffect{BlurRadius=28,ShadowDepth=7,Opacity=.065,Color=Color.FromRgb(35,57,46),RenderingBias=RenderingBias.Performance}:null;
+        LyricsPanel.Effect=d.Id=="frost"?new DropShadowEffect{BlurRadius=28,ShadowDepth=7,Opacity=.065,Color=(Color)ColorConverter.ConvertFromString(ThemeManager.Current.Muted),RenderingBias=RenderingBias.Performance}:null;
         ApplyPlaybackLayout();ClipArtwork();
     }
 }

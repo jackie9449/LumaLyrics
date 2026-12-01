@@ -21,11 +21,22 @@ public partial class MainWindow
         settings.ReduceMotion=false;AppMotion.Configure(false);
         checks["design.dpiScale"]=VisualTreeHelper.GetDpi(this).DpiScaleX;
         checks["design.osVersion"]=Environment.OSVersion.VersionString;
+        var liquidMotion=AppMotion.ProfileFor("liquid");
+        foreach(string themeId in new[]{"studio","bauhaus"})
+        {
+            var motion=AppMotion.ProfileFor(themeId);
+            checks[$"motion.{themeId}.distinctFromLiquid"]=liquidMotion.FeedbackMs-motion.FeedbackMs>=50 &&
+                liquidMotion.PressMs-motion.PressMs>=20 && liquidMotion.EntranceMs-motion.EntranceMs>=100 &&
+                liquidMotion.EntranceOffsetY-motion.EntranceOffsetY>=4;
+        }
         try
         {
             foreach(var theme in AppThemes.All)
             {
                 SelectUiTheme(theme.Id);await Task.Delay(300);
+                var errorColor=(Color)ColorConverter.ConvertFromString(theme.IsDark?"#FF8A80":"#B3261E");
+                checks[$"design.{theme.Id}.errorBrush"]=FindResource("ErrorBrush") is SolidColorBrush errorBrush &&
+                    errorBrush.Color==errorColor && !errorBrush.HasAnimatedProperties;
                 checks[$"design.{theme.Id}.ambientRadialGlows"]=AmbientGlow.Effect is null && AmbientSecondaryGlow.Effect is null &&
                     AmbientGlow.Fill is RadialGradientBrush && AmbientGlow.Fill==FindResource("AmbientGlowBrush") &&
                     AmbientSecondaryGlow.Fill is RadialGradientBrush && AmbientSecondaryGlow.Fill==FindResource("AmbientSecondaryGlowBrush");
@@ -48,11 +59,34 @@ public partial class MainWindow
                 var controls=Card(0,"随心掌控");var actions=new WrapPanel();actions.Children.Add(primary);actions.Children.Add(secondary);controls.Children.Add(actions);controls.Children.Add(input);controls.Children.Add(choice);controls.Children.Add(toggle);controls.Children.Add(slider);
                 var collection=Card(1,"此刻，想听这些");collection.Children.Add(rows);
                 var busy=new ProgressBar{IsIndeterminate=true,Height=4,Margin=new(0,24,0,0)};collection.Children.Add(busy);
+                var expander=new Expander{Header="详细信息",Content=new TextBlock{Text="展开内容"},Margin=new(0,12,0,0)};
+                controls.Children.Add(expander);
                 int initialActive=AppMotion.ActiveFeedbackCount;
                 var gallery=new Window{Title="浮光歌词 · 交互设计",Owner=this,Width=940,Height=620,ShowInTaskbar=false};ApplicationWindowFrame.SetContent(gallery,content);gallery.Show();await Task.Delay(340);gallery.UpdateLayout();
                 try
                 {
                     checks[$"design.{theme.Id}.windowAndCardsSharePalette"]=gallery.Background.ToString()==FindResource("WindowBrush").ToString() && primary.Template==FindResource("AppActionTemplate");
+                    string expanderKey=$"design.{theme.Id}.expander";
+                    var header=expander.Template.FindName("HeaderSite",expander) as ToggleButton;
+                    var expandSite=expander.Template.FindName("ExpandSite",expander) as ContentPresenter;
+                    checks[expanderKey+".usesApplicationTemplate"]=ReferenceEquals(expander.Style,gallery.FindResource(typeof(Expander))) &&
+                        header is not null && expandSite is not null;
+                    checks[expanderKey+".defaultCollapsed"]=header?.IsChecked==false && expandSite?.Visibility==Visibility.Collapsed;
+                    if(header is not null)
+                    {
+                        AppMotion.PreviewFeedback(header,true);
+                        for(int attempt=0;attempt<30 && AppMotion.GetHover(header)<1;attempt++)await Task.Delay(40);
+                        checks[expanderKey+".headerUsesMotion"]=AppMotion.GetEnabled(header) && AppMotion.GetHover(header)==1;
+                        AuditButtonBounds(expander,checks,expanderKey+".collapsed");
+                        header.SetCurrentValue(ToggleButton.IsCheckedProperty,true);
+                        AppMotion.PreviewFeedback(header,true,true);
+                        await Task.Delay(220);
+                        gallery.UpdateLayout();
+                        checks[expanderKey+".headerExpandsContent"]=expander.IsExpanded && expandSite?.IsVisible==true;
+                        AuditButtonBounds(expander,checks,expanderKey+".expanded");
+                        AppMotion.PreviewFeedback(header,false);
+                        expander.IsExpanded=false;
+                    }
                     if(theme.Id=="bauhaus")
                     {
                         var icon=PlaybackControls.Children.OfType<Button>().First(b=>b.Style==FindResource("IconButton"));

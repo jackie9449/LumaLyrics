@@ -15,7 +15,7 @@ public sealed class AppearanceEditor : UserControl
     OverlayAppearance current=>edit.Current;
     readonly OverlaySurface preview=new();
     readonly GlassPreviewScene scene;
-    readonly TextBlock subtitle=new(),status=new(),validation=new(){Foreground=Brushes.Salmon,FontSize=11};
+    readonly TextBlock subtitle=new(),status=new(),validation=new(){FontSize=11};
     readonly ListBox themes=new(){Padding=new(0),HorizontalContentAlignment=HorizontalAlignment.Stretch};
     readonly Dictionary<string,Slider> sliders=[];
     readonly Dictionary<string,TextBlock> values=[];
@@ -47,6 +47,7 @@ public sealed class AppearanceEditor : UserControl
     public AppearanceEditor(AppSettings settings,Action<OverlayAppearance?> previewChanged,Action saveSettings,Func<string> materialStatus)
     {
         this.settings=settings;this.previewChanged=previewChanged;this.saveSettings=saveSettings;this.materialStatus=materialStatus;
+        ThemeManager.Bind(validation,TextBlock.ForegroundProperty,"ErrorBrush");
         edit=new(settings);
         scene=new(preview);
         MinHeight=620;HorizontalContentAlignment=HorizontalAlignment.Stretch;
@@ -172,7 +173,12 @@ public sealed class AppearanceEditor : UserControl
         panel.Children.Add(Label(title));var box=colors[id]=new(){MaxLength=7,Margin=new(0,0,0,7),FontSize=12,Padding=new(10,7,10,7)};AutomationProperties.SetName(box,title);panel.Children.Add(box);
         var chips=new StackPanel{Orientation=Orientation.Horizontal,Margin=new(0,0,0,15)};panel.Children.Add(chips);
         foreach(var color in new[]{"#F5F7FA","#202B40","#B8DFFF","#D9B8FA","#EDF3E9","#25332C","#F6EFE2","#B07957"})
-        {var chip=new Button{Width=20,Height=20,MinHeight=20,Padding=new(0),Margin=new(0,0,5,0),Background=Brush(color),ToolTip=color};AutomationProperties.SetName(chip,title+color);chip.Click+=(_,_)=>box.Text=color;chips.Children.Add(chip);}
+        {
+            var chip=new Button{Width=20,Height=20,MinHeight=20,Padding=new(0),Margin=new(0,0,5,0),Background=Brush(color),ToolTip=color};
+            ThemeIdentity.SetSuppressChrome(chip,true);
+            AppMotion.SetCornerRadius(chip,new CornerRadius(5));
+            AutomationProperties.SetName(chip,title+color);chip.Click+=(_,_)=>box.Text=color;chips.Children.Add(chip);
+        }
         box.TextChanged+=(_,_)=>{if(syncing)return;ValidateColors();if(ValidColor(box.Text))Change(a=>set(a,box.Text.ToUpperInvariant()));};
     }
     static bool ValidColor(string text)=>System.Text.RegularExpressions.Regex.IsMatch(text,"^#[0-9A-Fa-f]{6}$");

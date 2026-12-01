@@ -101,8 +101,6 @@ public partial class OverlaySurface : UserControl
         var a=options.Normalize();appearance=a;this.reduceMotion=reduceMotion;StopTransitions();
         if(previewBrightness.HasValue)a=OverlayContrast.Paint(a,OverlayContrast.UseDarkText(previewBrightness.Value,false));
         Material.Apply(a,reduceMotion);
-        PreviewBackdrop.Opacity=(a.Material=="frost"?.98:.78)*a.BackgroundEffectOpacity();
-        PreviewBackdrop.Effect=new BlurEffect{Radius=a.Material=="frost"?24:12,RenderingBias=RenderingBias.Quality};
         UpdatePreviewBackdrop();
         Lines.Margin=new(a.Padding,Math.Max(12,a.Padding*.65),a.Padding,Math.Max(12,a.Padding*.65));
         var weight=a.Weight switch{"Normal"=>FontWeights.Normal,"Medium"=>FontWeights.Medium,"Bold"=>FontWeights.Bold,_=>FontWeights.SemiBold};
@@ -133,12 +131,23 @@ public partial class OverlaySurface : UserControl
     {
         previewScene=scene;previewBrush=new VisualBrush(scene){ViewboxUnits=BrushMappingMode.Absolute,Stretch=Stretch.Fill};
         PreviewBackdrop.Background=previewBrush;LayoutUpdated+=(_,_)=>UpdatePreviewBackdrop();
+        UpdatePreviewBackdrop();
     }
     void UpdatePreviewBackdrop()
     {
         bool visible=previewScene is not null && !appearance.Transparent && appearance.Opacity>0 && appearance.SystemBlur && appearance.Material is "liquid" or "frost";
         PreviewBackdrop.Visibility=visible?Visibility.Visible:Visibility.Hidden;
-        if(!visible || !IsLoaded || ActualWidth<=0 || ActualHeight<=0)return;
+        if(!visible)
+        {
+            PreviewBackdrop.Effect=null;
+            return;
+        }
+        bool frost=appearance.Material=="frost";
+        PreviewBackdrop.Opacity=(frost?.98:.78)*appearance.BackgroundEffectOpacity();
+        double radius=frost?24:12;
+        if(PreviewBackdrop.Effect is not BlurEffect blur || blur.Radius!=radius)
+            PreviewBackdrop.Effect=new BlurEffect{Radius=radius,RenderingBias=RenderingBias.Quality};
+        if(!IsLoaded || ActualWidth<=0 || ActualHeight<=0)return;
         var origin=TranslatePoint(new Point(),previewScene!);var rect=new Rect(origin.X,origin.Y,ActualWidth,ActualHeight);
         if(rect!=previewViewbox){previewViewbox=rect;previewBrush!.Viewbox=rect;}
     }

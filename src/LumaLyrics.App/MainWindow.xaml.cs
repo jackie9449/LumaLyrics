@@ -245,7 +245,7 @@ public partial class MainWindow : Window
         if(index!=currentIndex)
         {
             int old=currentIndex;currentIndex=index;
-            StyleLyricLines(old,index);
+            StyleLyricLines(old,index,boundaryTransition:old>=-1 && (old>=0 || index>=0));
             if(index>=0 && DateTime.UtcNow>=manualUntil)CenterLine(Math.Abs(index-old)>2);
         }
         if(DateTime.UtcNow>=manualUntil && ReturnButton.Visibility==Visibility.Visible) {ReturnButton.Visibility=Visibility.Collapsed;CenterLine(true);}
@@ -260,10 +260,10 @@ public partial class MainWindow : Window
         if(timer.Interval.TotalMilliseconds!=desired)timer.Interval=TimeSpan.FromMilliseconds(desired);
     }
     public static readonly DependencyProperty AnimatedOffsetProperty=DependencyProperty.Register("AnimatedOffset",typeof(double),typeof(MainWindow),new PropertyMetadata(0d,(d,e)=>{var w=(MainWindow)d;w.scrollProgrammatically=true;w.LyricsScroll.ScrollToVerticalOffset((double)e.NewValue);w.scrollProgrammatically=false;}));
-    void StyleLyricLines(int oldIndex,int newIndex)
+    void StyleLyricLines(int oldIndex,int newIndex,bool boundaryTransition=false)
     {
         if(lyricBlocks.Count==0)return;
-        bool lineChange=oldIndex>=0 && newIndex>=0;
+        bool lineChange=(oldIndex>=0 && newIndex>=0) || (boundaryTransition && (oldIndex>=0 || newIndex>=0));
         bool motion=lineChange && !settings.ReduceMotion && SystemParameters.ClientAreaAnimation;
         var design=ThemeDesign.For(settings.UiTheme);
         var textColor=((SolidColorBrush)FindResource("TextBrush")).Color;
@@ -325,7 +325,11 @@ public partial class MainWindow : Window
             block.BeginAnimation(OpacityProperty,To(block.Opacity,opacity));
         }
 
-        if(lineChange){StyleRow(oldIndex);if(oldIndex!=newIndex)StyleRow(newIndex);}
+        if(lineChange)
+        {
+            if(oldIndex>=0 && oldIndex<lyricBlocks.Count)StyleRow(oldIndex);
+            if(newIndex>=0 && newIndex<lyricBlocks.Count && newIndex!=oldIndex)StyleRow(newIndex);
+        }
         else for(int i=0;i<lyricBlocks.Count;i++)StyleRow(i);
     }
     static void SetBaseEmphasis(TextBlock block,double size,double opacity)

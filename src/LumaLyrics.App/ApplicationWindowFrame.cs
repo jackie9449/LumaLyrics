@@ -26,7 +26,8 @@ internal static class ApplicationWindowFrame
         var mark=new TextBlock{Text="◒",FontSize=18,Margin=new Thickness(0,0,10,0)};ThemeManager.Bind(mark,TextBlock.ForegroundProperty,"AccentBrush");identity.Children.Add(mark);
         var title=new TextBlock{Text=window.Title.Contains(" · ")?window.Title[(window.Title.IndexOf(" · ",StringComparison.Ordinal)+3)..]:window.Title,FontSize=11,VerticalAlignment=VerticalAlignment.Center};ThemeManager.Bind(title,TextBlock.ForegroundProperty,"MutedBrush");identity.Children.Add(title);
         ThemeManager.Bind(title,TextBlock.FontFamilyProperty,"LabelFont");
-        var close=new Button{Content="\uE8BB",FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=10,Width=34,Height=30,ToolTip=UiText.T("关闭"),Margin=new Thickness(0),VerticalAlignment=VerticalAlignment.Center};
+        var close=new Button{Content="\uE8BB",Width=34,Height=30,ToolTip=UiText.T("关闭"),Margin=new Thickness(0),VerticalAlignment=VerticalAlignment.Center};
+        close.SetResourceReference(ContentControl.ContentTemplateProperty,"CaptionIconTemplate");
         close.SetResourceReference(FrameworkElement.StyleProperty,"IconButton");WindowChrome.SetIsHitTestVisibleInChrome(close,true);System.Windows.Automation.AutomationProperties.SetName(close,UiText.F($"关闭{title.Text}"));
         close.Click+=(_,_)=>window.Close();Grid.SetColumn(close,1);header.Children.Add(close);
         content.SetValue(Grid.RowProperty,1);layout.Children.Add(content);AppMotion.SetRevealOnChange(content,true);window.Content=shell;
