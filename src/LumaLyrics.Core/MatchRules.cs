@@ -56,6 +56,8 @@ public static partial class MatchRules
     private static partial Regex BilingualVersionLabel();
     [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\b", LabelOptions)]
     private static partial Regex ArtistCreditMarker();
+    [GeneratedRegex(@"\A(?<label>[A-H])\.\s+(?<name>.+)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex PartLabel();
 
     // Personal databases use this normalization for persisted track fingerprints.
     internal static string NormalizeTrackKey(string value)
@@ -155,6 +157,31 @@ public static partial class MatchRules
     public static bool AlbumMatches(string left, string right) => CompareAlbums(left, right) != NameMatch.None;
 
     public static bool CatalogAlbumMatches(string left, string right) => CompareAlbums(left, right, allowReading: false) == NameMatch.Exact;
+
+    static bool SameMultipartTitle(string left, string right)
+        => ReadMultipartTitle(left) is { } first && ReadMultipartTitle(right) is { } second
+            && first.Labelled != second.Labelled && first.Name == second.Name
+            && first.Parts.SequenceEqual(second.Parts, StringComparer.Ordinal);
+
+    static (string Name, string[] Parts, bool Labelled)? ReadMultipartTitle(string title)
+    {
+        title = title.Normalize(NormalizationForm.FormKC);
+        int separator = title.IndexOf(':');
+        if (separator <= 0) return null;
+        string name = Normalize(title[..separator]);
+        var parts = title[(separator + 1)..].Split([',', '/'], StringSplitOptions.TrimEntries);
+        if (name.Length == 0 || parts.Length is < 2 or > 8) return null;
+
+        bool labelled = PartLabel().IsMatch(parts[0]);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var annotation = PartLabel().Match(parts[i]);
+            if (annotation.Success != labelled || labelled && annotation.Groups["label"].Value[0] != 'A' + i) return null;
+            parts[i] = Normalize(labelled ? annotation.Groups["name"].Value : parts[i]);
+            if (parts[i].Length == 0) return null;
+        }
+        return (name, parts, labelled);
+    }
 
     static NameMatch CompareAlbumExtractTitle(Track annotated, Track other, bool sameAlbumAndCloseDuration)
     {
@@ -344,6 +371,9 @@ public static partial class MatchRules
             || CreditKeys(SplitArtistCredits(track.Artist)).SetEquals(CreditKeys(SplitArtistCredits(source.Artist))));
         artistExact = artistExact || sameCatalogAlbum && closeDuration && !differentVersion && ReversedArtistMatches(track.Artist, source.Artist);
         bool artistReading = !artistExact && ArtistReadingMatches(track.Artist, source.Artist);
+        if (titleMatch == NameMatch.None && !differentVersion && artistExact && delta is <= 1000
+            && track.DurationMs is > 0 && source.DurationMs is > 0 && CatalogRecordingMatch.SameName(track.Album, source.Album)
+            && SameMultipartTitle(track.Title, source.Title)) titleMatch = NameMatch.Exact;
         if (titleMatch == NameMatch.None && !differentVersion && closeDuration && albumMatch != NameMatch.None
             && trackVersions.Split('|').Contains("live"))
             titleMatch = CompareTitlesWithoutSuffix(track.Title, source.Title, LiveTitleSuffix());

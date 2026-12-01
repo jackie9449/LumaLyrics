@@ -16,6 +16,33 @@ public sealed class MatchRulesBatchThreeTests
         "Synthetic lantern fixture one\nSynthetic lantern fixture two\nSynthetic lantern fixture three", false);
 
     [Theory]
+    [InlineData("First Scene / Second Scene", true)]
+    [InlineData("First Scene, Second Scene", true)]
+    [InlineData("Second Scene / First Scene", false)]
+    [InlineData("First Scene", false)]
+    [InlineData("First Scene / Second Scene / Extra Scene", false)]
+    [InlineData("A. First Scene / C. Second Scene", false)]
+    [InlineData("First Scene / Second Scene (Live)", false)]
+    public void MultipartTitlesRequireAllTheSamePartsInOrder(string sourceParts, bool matched)
+    {
+        var local = Studio with { Title = "Fixture Medley: A. First Scene, B. Second Scene" };
+        var source = Studio with { Title = "Fixture Medley: " + sourceParts, DurationMs = 179100 };
+        Assert.Equal(matched, MatchRules.Score(local, Candidate(source)).Eligible);
+        Assert.Equal(matched, MatchRules.Score(source, Candidate(local)).Eligible);
+    }
+
+    [Theory]
+    [InlineData("Fixture Performer A", "Fixture Release 407", 178900)]
+    [InlineData("Fixture Performer B", "Fixture Release 407", 179900)]
+    [InlineData("Fixture Performer A", "Another Fixture Release", 179900)]
+    public void RemovingPartLabelsRequiresTheSameArtistAlbumAndCloseDuration(string artist, string album, double milliseconds)
+    {
+        var local = Studio with { Title = "Fixture Medley: A. First Scene, B. Second Scene" };
+        var source = new Track("Fixture Medley: First Scene / Second Scene", artist, album, milliseconds);
+        Assert.False(MatchRules.Score(local, Candidate(source)).Eligible);
+    }
+
+    [Theory]
     [InlineData(" (Live)")]
     [InlineData("[Live]")]
     [InlineData(" (Live at Fixture Hall)")]
