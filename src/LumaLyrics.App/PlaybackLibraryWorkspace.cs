@@ -227,7 +227,7 @@ public sealed partial class PlaybackCoordinator
                                         ?await staged.CompleteLookupAsync(captured.Track,exact,batchToken)
                                         :await originalProvider.LookupAsync(captured.Track,batchToken);
                                 }
-                                var best=AutomaticLyricsMatcher.Select(captured.Track,found);
+                                var best=AutomaticLyricsMatcher.Select(captured.Track,found) ?? ExplicitInstrumentalMetadata.TryConfirm(captured.Track,found);
                                 binding=await WithDatabaseAsync(()=>
                                 {
                                     if(!Settings.OnlineLookup)throw new OperationCanceledException();

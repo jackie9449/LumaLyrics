@@ -103,7 +103,7 @@ if(args.ElementAtOrDefault(0)=="--lookup")
     using var provider=new LumaLyrics.Infrastructure.ResilientLyricsProvider();
     var track=new LumaLyrics.Core.Track(args.ElementAtOrDefault(1)??"",args.ElementAtOrDefault(2)??"",args.ElementAtOrDefault(3)??"",double.TryParse(args.ElementAtOrDefault(4),out var duration)?duration*1000:null);
     var found=await provider.LookupAsync(track,default);
-    var selection=LumaLyrics.Core.AutomaticLyricsMatcher.Select(track,found);
+    var selection=LumaLyrics.Core.AutomaticLyricsMatcher.Select(track,found) ?? LumaLyrics.Core.ExplicitInstrumentalMetadata.TryConfirm(track,found);
     int save=Array.IndexOf(args,"--save-root");
     if(save>=0)
     {

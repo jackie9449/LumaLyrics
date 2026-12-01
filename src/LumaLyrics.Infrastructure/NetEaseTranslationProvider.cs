@@ -431,12 +431,17 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         {
             using var json=await GetAsync($"api/song/lyric?id={item.Id}&lv=-1&kv=-1&tv=-1",token);
             string original=Nested(json.RootElement,"lrc");
-            if (string.IsNullOrWhiteSpace(original) || NetEaseRecording.IsCreditsOnlyPlaceholder(original)) return null;
-            bool instrumental=NetEaseRecording.IsExplicitInstrumental(original);
+            bool noLyric=json.RootElement.TryGetProperty("nolyric",out var nl) && nl.ValueKind==JsonValueKind.True;
+            bool uncollected=json.RootElement.TryGetProperty("uncollected",out var uc) && uc.ValueKind==JsonValueKind.True;
+            bool missingOriginal=string.IsNullOrWhiteSpace(original) || NetEaseRecording.IsCreditsOnlyPlaceholder(original);
+            bool textInstrumental=!string.IsNullOrWhiteSpace(original) && NetEaseRecording.IsExplicitInstrumental(original);
+            bool flagInstrumental=noLyric && !uncollected && (missingOriginal || textInstrumental);
+            bool instrumental=textInstrumental || flagInstrumental;
+            if (!instrumental && missingOriginal) return null;
             return new(item.Id,item.Track,instrumental?"":original,Nested(json.RootElement,"tlyric"),$"https://music.163.com/#/song?id={item.Id}")
             {
                 Instrumental=instrumental,
-                InstrumentalEvidence=instrumental?original:null,
+                InstrumentalEvidence=textInstrumental?original:flagInstrumental?NetEaseRecording.NoLyricEvidence:null,
                 CatalogAlbumId=song.AlbumId,
                 ReleaseEvidence=song.ReleaseEvidence,
                 ArtistAliasEvidence=song.ArtistAliasEvidence

@@ -59,7 +59,7 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
             foreach(var item in repository.GetLibraryQueue(cachedOnly:true))
             {
                 runToken.ThrowIfCancellationRequested();var binding=repository.FindReadOnly(item.Track);
-                if(binding?.Manual==true)repository.SetLibraryState(item,"Manual","已保留手动锁定的歌词");
+                if(binding?.Manual==true)repository.SetLibraryState(item,"Manual","已保留手动锁定的歌词",binding.Instrumental?"Instrumental":"");
                 else if(binding is null || !QualityOf(binding,item.Track))repository.SetLibraryState(item,"Pending","本地自动缓存需重新验证");
             }
             Report(repository.GetLibraryProgress("已读取完整资料库并复查自动缓存，后台开始预缓存",true));
@@ -172,7 +172,7 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                             batchToken.ThrowIfCancellationRequested();
                             if(error is null)
                             {
-                                var selected=AutomaticLyricsMatcher.Select(track,candidates);
+                                var selected=AutomaticLyricsMatcher.Select(track,candidates) ?? ExplicitInstrumentalMetadata.TryConfirm(track,candidates);
                                 if (log?.VerboseEnabled == true)
                                     LyricsLookupDiagnosis.Trace(log,"Prefetch","complete lookup",lookupStarted,track,candidates,
                                         selected?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,candidates));
@@ -257,7 +257,7 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
             bool KeepLocalBinding(LibraryQueueItem item,LyricsBinding? binding,string? detail=null)
             {
                 if(binding?.Manual==true)
-                    repository.SetLibraryState(item,"Manual","已保留手动锁定的歌词");
+                    repository.SetLibraryState(item,"Manual","已保留手动锁定的歌词",binding.Instrumental?"Instrumental":"");
                 else if(binding is not null && QualityOf(binding,item.Track))
                     repository.SetLibraryState(item,"Cached",detail??"已有通过检查的本地缓存",binding.Instrumental?"Instrumental":"Synced");
                 else return false;
@@ -289,7 +289,9 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
             try
             {
                 using var json=System.Text.Json.JsonDocument.Parse(binding.ProviderJson);
-                if(json.RootElement.TryGetProperty("provider",out var native) && native.GetString()=="Apple Music")
+                if(json.RootElement.TryGetProperty("provider",out var provider) && provider.GetString()=="Metadata")
+                    return QualityOfMetadata(binding,TrackMetadata.FromAppleSession(track),json.RootElement);
+                if(provider.ValueKind==System.Text.Json.JsonValueKind.String && provider.GetString()=="Apple Music")
                 {
                     var saved=AppleOriginalProvenance.Validate(binding.ProviderJson,binding.Raw);
                     var expected=TrackMetadata.FromAppleSession(track);
@@ -303,7 +305,7 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
                     var saved=System.Text.Json.JsonSerializer.Deserialize<NetEaseOriginal>(binding.ProviderJson);
                     if(saved is null || saved.Track is not { Title: not null, Artist: not null, Album: not null }
                         || saved.Original!=binding.Raw || saved.Instrumental!=binding.Instrumental || binding.Plain)return false;
-                    if(saved.Instrumental && !NetEaseRecording.IsExplicitInstrumental(saved.InstrumentalEvidence??""))return false;
+                    if(saved.Instrumental && !NetEaseRecording.IsConfirmedInstrumentalEvidence(saved.InstrumentalEvidence))return false;
                     var savedCandidate=NetEaseTranslationProvider.CatalogCandidate(saved.Id,saved.Track,saved.CatalogAlbumId,
                         saved.ReleaseEvidence,saved.SameAudioEvidence)
                         with{SyncedLyrics=saved.Instrumental?null:saved.Original,Instrumental=saved.Instrumental};
@@ -323,5 +325,21 @@ public sealed class LibraryPrefetcher(string databasePath,ILyricsProvider provid
             catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or InvalidDataException or System.Xml.XmlException){return false;}
         }
         return AutomaticLyricsMatcher.Assess(new(0,track,binding.Plain?null:binding.Raw,binding.Plain?binding.Raw:null,binding.Instrumental)).Accepted;
+    }
+
+    static bool QualityOfMetadata(LyricsBinding binding,Track track,System.Text.Json.JsonElement provenance)
+    {
+        if(!binding.Instrumental || binding.Plain || binding.Raw!=""
+            || !provenance.TryGetProperty("kind",out var kind) || kind.GetString()!="ExplicitInstrumentalTitle"
+            || !provenance.TryGetProperty("marker",out var markerValue) || markerValue.GetString() is not {} marker
+            || !provenance.TryGetProperty("track",out var recording) || !recording.TryGetProperty("DurationMs",out _))
+            return false;
+
+        var saved=System.Text.Json.JsonSerializer.Deserialize<Track>(recording);
+        return saved is { Title:not null, Artist:not null, Album:not null }
+            && saved.Fingerprint==track.Fingerprint
+            && (saved.DurationMs is null || track.DurationMs is {} duration && Math.Abs(duration-saved.DurationMs.Value)<=1000)
+            && ExplicitInstrumentalMetadata.TryExtractExplicitMarker(saved.Title)==marker
+            && ExplicitInstrumentalMetadata.TryExtractExplicitMarker(track.Title)==marker;
     }
 }

@@ -63,6 +63,26 @@ public class LibraryTests : IDisposable
         var provider=new Provider();await new LibraryPrefetcher(db,provider,pacing:TimeSpan.Zero).RunAsync(file,default);Assert.Equal(0,provider.Requests);
         using var reopened=new LyricsRepository(db);Assert.Equal("user confirmed text",reopened.Find(track)!.Raw);Assert.Equal(1,reopened.GetLibraryProgress().Manual);Assert.Equal(0,reopened.GetLibraryProgress().Cached);
     }
+    [Fact]
+    public async Task PrefetchCompleteLookupSavesAnExplicitInstrumentalTitleAfterProviderMisses()
+    {
+        const string title="Fixture ending (Off Vocal)";
+        var file=Path.Combine(dir,"Library.musicdb");
+        File.WriteAllBytes(file,Library(1,title:_=>title));
+        var database=Path.Combine(dir,"lyrics.db");
+        using var provider=new ResilientLyricsProvider(
+            new LrclibProvider(new BatchHandler((uri,_)=>Task.FromResult(uri.AbsolutePath=="/api/get"
+                ?new HttpResponseMessage(HttpStatusCode.NotFound):Json("[]"))),minimumInterval:TimeSpan.Zero),
+            new NetEaseTranslationProvider(new BatchHandler((_,_)=>Task.FromResult(EmptyNetEase())),TimeSpan.Zero));
+        await new LibraryPrefetcher(database,provider,pacing:TimeSpan.Zero).RunAsync(file,default);
+        var track=new Track(title,"Artist","Album",180000);
+        using var repo=new LyricsRepository(database);
+        var binding=Assert.IsType<LyricsBinding>(repo.FindReadOnly(track));
+        Assert.True(binding.Instrumental);
+        Assert.Equal("录音标题标记 · 自动检查",binding.Source);
+        Assert.True(LibraryPrefetcher.QualityOf(binding,track));
+        Assert.Equal(1,repo.GetLibraryProgress().Instrumental);
+    }
     [Fact] public async Task PrefetchReadsCachedAndManualBindingsWithoutUpdatingTrackRows()
     {
         var path=Path.Combine(dir,"Library.musicdb");File.WriteAllBytes(path,Library());

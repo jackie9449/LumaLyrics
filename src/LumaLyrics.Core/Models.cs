@@ -30,7 +30,7 @@ public sealed record LyricsCandidate(long Id, Track Track, string? SyncedLyrics,
 {
     public string ProviderName {get;init;}="LRCLIB";
     public CatalogRecordingMatch? CatalogMatch {get;init;}
-    public string SourceLabel=>$"{ProviderName} #{Id}";
+    public string SourceLabel=>ProviderName=="Metadata"?"录音标题标记":$"{ProviderName} #{Id}";
     public string Content => !string.IsNullOrWhiteSpace(SyncedLyrics)?SyncedLyrics:PlainLyrics??"";
     public override string ToString() => $"{Track.Title} · {Track.Artist}\n{Track.Album} · {Track.DurationMs / 1000:0}s · {(Instrumental ? "纯音乐" : SyncedLyrics is not null ? "同步歌词" : "静态歌词")} · {SourceLabel}";
 }

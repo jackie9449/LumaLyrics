@@ -773,7 +773,7 @@ public sealed class LocalizedReleaseLookupTests
                 return Json(new{code=200,album=Album(SourceAlbumId),songs});
             }
             if(uri.AbsolutePath=="/api/song/lyric")
-                return Json(new{code=200,nolyric=lyric.Length==0,lrc=new{lyric},tlyric=new{lyric=Chinese}});
+                return Json(new{code=200,uncollected=lyric.Length==0,lrc=new{lyric},tlyric=new{lyric=Chinese}});
             if(uri.Query.Contains("type=10",StringComparison.Ordinal))
             {
                 object[] albums=change switch

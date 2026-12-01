@@ -286,13 +286,16 @@ public sealed partial class PlaybackCoordinator : IAsyncDisposable
     internal void ApplyAutomaticLookupResult(Track track,IReadOnlyList<LyricsCandidate> results)
     {
         Candidates = results.OrderByDescending(c => MatchRules.Score(track,c).Score).ToArray();
-        var selection = AutomaticLyricsMatcher.Select(track,Candidates);
+        var selection = AutomaticLyricsMatcher.Select(track,Candidates) ?? ExplicitInstrumentalMetadata.TryConfirm(track,Candidates);
         if (selection is not null)
         {
             var best=selection.Candidate;
-            // Preserve the complete provider response locally, separately from parsed lyrics.
-            var dir = Path.Combine(store.Root,"cache","responses"); Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir,(best.ProviderName=="NetEase"?"netease-":"lrclib-")+best.Id+".json"),best.RawJson);
+            if(best.ProviderName!="Metadata")
+            {
+                // Preserve the complete provider response locally, separately from parsed lyrics.
+                var dir = Path.Combine(store.Root,"cache","responses"); Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir,(best.ProviderName=="NetEase"?"netease-":"lrclib-")+best.Id+".json"),best.RawJson);
+            }
             Apply(repository.Save(track,best.Content,best.SourceLabel+" · 自动检查",false,best.Instrumental,providerJson:best.RawJson));
             return;
         }

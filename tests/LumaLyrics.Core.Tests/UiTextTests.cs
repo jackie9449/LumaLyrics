@@ -116,6 +116,24 @@ public sealed class UiTextTests : IDisposable
         Assert.Equal("No candidates. Try only the song title or a shorter artist name. Some sources are unavailable: 原始来源. Try again later.",UiText.Status("未找到候选，可只填歌名或简化歌手名重试。 部分来源暂不可用：原始来源。可稍后重试。"));
     }
 
+    [Theory]
+    [InlineData("zh-Hans", "标记为纯音乐")]
+    [InlineData("zh-Hant", "標記為純音樂")]
+    [InlineData("en", "Mark as instrumental")]
+    [InlineData("ja", "インストゥルメンタルに設定")]
+    public void InstrumentalCommandsAndEvidenceResolveInEveryLanguage(string language, string menuLabel)
+    {
+        UiText.SetLanguage(language);
+        Assert.Equal(menuLabel, UiText.T("标记为纯音乐"));
+        foreach (string key in new[] { "手动标记纯音乐", "录音标题标记", "录音标题标记 · 自动检查", "录音标题明确标记为纯音乐或伴奏" })
+        {
+            string localized = UiText.Status(key);
+            if (language == "zh-Hans") Assert.Equal(key, localized);
+            else Assert.NotEqual(key, localized);
+        }
+        Assert.Empty(UiText.MissingKeys);
+    }
+
     [Fact]
     public void UnknownContentIsNeverTranslatedOrStripped()
     {

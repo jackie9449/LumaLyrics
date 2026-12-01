@@ -73,8 +73,10 @@ public sealed class TranslationJobListPanel:UserControl,IDisposable
         ThemeManager.Bind(menu,Control.ForegroundProperty,"TextBrush");
         var searchLyrics=new MenuItem{Header=UiText.T("手动查词…")};
         var timeLyrics=new MenuItem{Header=UiText.T("制作动态歌词…")};
+        var markInstrumental=new MenuItem{Header=UiText.T("标记为纯音乐")};
         menu.Items.Add(searchLyrics);
         menu.Items.Add(timeLyrics);
+        menu.Items.Add(markInstrumental);
         LibraryPreparationTarget? target=null;
         menu.Opened+=(_,_)=>
         {
@@ -82,9 +84,29 @@ public sealed class TranslationJobListPanel:UserControl,IDisposable
             target=song?.Target;
             searchLyrics.IsEnabled=target is not null && !manualLookupOpen;
             timeLyrics.IsEnabled=searchLyrics.IsEnabled && (song!.Status.Original==LibraryOriginalState.Missing || song.Status.HasOnlyStaticLyrics);
+            markInstrumental.IsEnabled=target is not null && !manualLookupOpen && song!.Status.Original!=LibraryOriginalState.Instrumental;
         };
         searchLyrics.Click+=async (_,_)=>await OpenSongToolAsync(false);
         timeLyrics.Click+=async (_,_)=>await OpenSongToolAsync(true);
+        markInstrumental.Click+=async (_,_)=>
+        {
+            if(target is not {} captured || manualLookupOpen || disposed || Window.GetWindow(this) is not {} owner)return;
+            menu.IsOpen=false;
+            manualLookupOpen=true;
+            try
+            {
+                await coordinator.ConfirmLibraryManualTargetAsync(captured,stop.Token);
+                if(disposed || !IsLoaded)return;
+                coordinator.MarkLibraryInstrumental(captured);
+                await Reload(true);
+            }
+            catch(OperationCanceledException){}
+            catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if(!disposed && IsLoaded)MessageBox.Show(owner,UiText.Status(e.Message),UiText.T("标记为纯音乐"));
+            }
+            finally{manualLookupOpen=false;}
+        };
         async Task OpenSongToolAsync(bool timing)
         {
             if(target is not {} captured || manualLookupOpen || disposed || Window.GetWindow(this) is not {} owner)return;

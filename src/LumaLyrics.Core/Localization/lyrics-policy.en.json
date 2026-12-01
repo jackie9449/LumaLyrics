@@ -1,4 +1,7 @@
 {
+  "录音标题标记": "Recording title marker",
+  "录音标题标记 · 自动检查": "Recording title marker · Automatically checked",
+  "录音标题明确标记为纯音乐或伴奏": "The recording title explicitly identifies an instrumental or backing track",
   "尾段较长且来源缺少全文对照，需手动确认": "Long tail without a full-text reference; manual confirmation required",
   "尾段较长，同步正文与来源全文顺序或内容不一致": "Long tail: timed lyrics differ from the source full text in order or content",
   "歌词时间点过于集中或有效正文不足，需手动确认": "Lyric cues are too concentrated or text evidence is insufficient; manual confirmation required",

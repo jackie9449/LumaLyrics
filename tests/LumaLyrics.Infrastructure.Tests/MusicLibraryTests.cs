@@ -28,6 +28,39 @@ public sealed class MusicLibraryTests:IDisposable
         Assert.True(MusicLibraryCatalog.Matches(song,"  WAVES  乐队 vol2 "));Assert.True(MusicLibraryCatalog.Matches(song,"光"));
         Assert.False(MusicLibraryCatalog.Matches(song,"Waves 现场"));Assert.True(MusicLibraryCatalog.Matches(song,""));
     }
+
+    [Fact]
+    public async Task ManualInstrumentalUsesTheInstrumentalBrowserLabelAndStillCountsAsManual()
+    {
+        string path=Path.Combine(root,"Library.musicdb"), database=Path.Combine(root,"lyrics.db");
+        File.WriteAllBytes(path,LibraryTests.Library());
+        var snapshot=new AppleMusicLibraryReader().Read(path);
+        var item=snapshot.Tracks[0];
+        using(var repo=new LyricsRepository(database))
+        {
+            repo.SyncLibrary(snapshot);
+            var member=new LibraryQueueItem(path,item.PersistentId,item.Track);
+            repo.Save(item.Track,"","手动标记纯音乐",manual:true,instrumental:true,expectedLibrary:member);
+            Assert.Equal("Instrumental",new MusicLibraryCatalog(root,path).Load().Songs.Single(song=>song.Track==item.Track).LyricsKind);
+            repo.SetLibraryState(member,"Pending","Recheck the manual binding");
+        }
+        await new LibraryPrefetcher(database,new EmptyLyricsProvider(),pacing:TimeSpan.Zero).RunAsync(path,default,maximum:0);
+        var marked=new MusicLibraryCatalog(root,path).Load().Songs.Single(song=>song.Track==item.Track);
+        Assert.Equal("Instrumental",marked.LyricsKind);
+        Assert.Equal("纯音乐",marked.LyricsLabel);
+        using var check=new LyricsRepository(database);
+        var progress=check.GetLibraryProgress();
+        Assert.Equal(1,progress.Manual);
+        Assert.Equal(0,progress.Cached);
+        Assert.Equal(0,progress.Instrumental);
+        Assert.Equal(1,progress.Pending);
+    }
+
+    sealed class EmptyLyricsProvider:ILyricsProvider
+    {
+        public Task<IReadOnlyList<LyricsCandidate>> LookupAsync(Track track,CancellationToken token)
+            => Task.FromResult<IReadOnlyList<LyricsCandidate>>([]);
+    }
     [Theory] [InlineData("Play “微光之间”",true)] [InlineData("播放微光之间",true)] [InlineData("再生 微光之间",true)] [InlineData("播放微光之间 Live",false)] [InlineData("Play Next 微光之间",false)] [InlineData("删除微光之间",false)] [InlineData("Add 微光之间 to Library",false)]
     public void OnlyTheExactPlayMenuCommandCanBeInvoked(string command,bool expected)=>Assert.Equal(expected,MusicLibraryPlayback.IsPlayCommand(command,"微光之间"));
     [Fact] public void NativeRowMatchRequiresArtistAlbumAndCompatibleDuration()

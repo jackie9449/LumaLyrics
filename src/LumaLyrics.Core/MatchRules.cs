@@ -14,15 +14,18 @@ public static partial class MatchRules
     const string FeatureMarker = @"(?:feat(?:uring)?|ft)(?:\.\s*|\s+)";
     const string BracketedFeatureMarker = @"(?:" + FeatureMarker + @"|(?:feat|ft)(?=[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}]))";
     const string OutsideCreditNote = @"(?![^()\[\]]*[)\]])";
-    internal const string BackingTrackLabel = @"off[\s-]*vocal|karaoke";
-    const string AdditionalRecordingLabel = BackingTrackLabel + @"|radio[\s-]+edit|extended|demo|unplugged";
+    const string LatinBackingTrackLabel = @"instrumental|off[\s–—-]*vocal|karaoke|without[\s-]+vocal|no[\s-]+vocal|minus[\s-]+one|inst\.?";
+    const string ChineseBackingTrackLabel = @"伴奏|纯音乐|純音樂";
+    const string JapaneseBackingTrackLabel = @"インストゥルメンタル|インスト|カラオケ|オフボーカル";
+    internal const string BackingTrackLabel = LatinBackingTrackLabel + "|" + ChineseBackingTrackLabel + "|" + JapaneseBackingTrackLabel;
+    const string AdditionalRecordingLabel = @"radio[\s-]+edit|extended|demo|unplugged";
     const string BracketedLiveLabel = @"live(?:\s+at\s+(?<venue>[^()（）\[\]［］]+))?|ライヴ|ライブ";
     const string BenignVersionLabel = @"(?:album|film|single|soundtrack|original|studio|cast)\s+version";
     const string BenignEditionLabel = BenignVersionLabel + @"|main\s+title";
 
     [GeneratedRegex(@"[\p{P}\p{Z}\s]+")]
     private static partial Regex Punctuation();
-    [GeneratedRegex(@"\b(live|remix|acoustic|instrumental|rerecord(?:ed)?)\b|现场|現場|伴奏|重录|重錄", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:live|remix|acoustic|rerecord(?:ed)?|" + LatinBackingTrackLabel + "|" + ChineseBackingTrackLabel + @")(?!\w)|现场|現場|伴奏|重录|重錄", LabelOptions)]
     private static partial Regex Version();
     [GeneratedRegex(@"(?:[(\[【]|\s+[-–—])\s*(?:[0-9]{4}\s+)?(" + AdditionalRecordingLabel + @")\b", LabelOptions)]
     private static partial Regex RecordingAnnotation();
@@ -30,7 +33,7 @@ public static partial class MatchRules
     public static partial Regex ArtistSeparator();
     [GeneratedRegex(@"[(\[]\s*" + BracketedFeatureMarker + @"(?<guests>[^()\[\]]+)[)\]]", LabelOptions)]
     private static partial Regex BracketedArtistCredit();
-    [GeneratedRegex(@"(?:[\(\[【]|[\s-])\s*(ライブ|ライヴ|raibu|リミックス|rimikkusu|アコースティック|akōsutikku|akosutikku|インストゥルメンタル|insutorumentaru)(?=\s|[\)\]】]|$)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|[(\[【\s–—-])\s*(ライブ|ライヴ|raibu|リミックス|rimikkusu|アコースティック|akōsutikku|akosutikku|insutorumentaru|" + JapaneseBackingTrackLabel + @")(?=\s|[)\]】]|$)", LabelOptions)]
     private static partial Regex JapaneseVersion();
     [GeneratedRegex(@"\s+[-–—]\s*(EP|Single)\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex ReleaseSuffix();
@@ -52,7 +55,7 @@ public static partial class MatchRules
     private static partial Regex BilingualSeparator();
     [GeneratedRegex(@"\s+")]
     private static partial Regex TitleWhitespace();
-    [GeneratedRegex(@"\b(?:live|remix|acoustic|instrumental|" + AdditionalRecordingLabel + @"|version|remaster(?:ed)?|edition|main\s+title)\b|\bver\.", LabelOptions)]
+    [GeneratedRegex(@"\b(?:live|remix|acoustic|" + BackingTrackLabel + "|" + AdditionalRecordingLabel + @"|version|remaster(?:ed)?|edition|main\s+title)(?!\w)|\bver\.", LabelOptions)]
     private static partial Regex BilingualVersionLabel();
     [GeneratedRegex(@"\b(?:feat(?:uring)?|ft)\b", LabelOptions)]
     private static partial Regex ArtistCreditMarker();
@@ -94,14 +97,16 @@ public static partial class MatchRules
     static string Versions(string value)
     {
         value=value.Normalize(NormalizationForm.FormKC);
-        var labels=Version().Matches(value).Select(m=>Normalize(m.Value))
+        var labels=Version().Matches(value).Select(m=>Normalize(m.Value)).Select(label=>label=="inst"?"instrumental":label)
             .Concat(RecordingAnnotation().Matches(value).Select(m=>Normalize(m.Groups[1].Value)))
             .Concat(JapaneseVersion().Matches(value).Select(m=>m.Groups[1].Value.ToLowerInvariant() switch
         {
             "ライブ" or "ライヴ" or "raibu"=>"live",
             "リミックス" or "rimikkusu"=>"remix",
             "アコースティック" or "akōsutikku" or "akosutikku"=>"acoustic",
-            "インストゥルメンタル" or "insutorumentaru"=>"instrumental",
+            "インストゥルメンタル" or "インスト" or "insutorumentaru"=>"instrumental",
+            "カラオケ"=>"karaoke",
+            "オフボーカル"=>"offvocal",
             var label=>label
         }));
         return string.Join("|",labels.Distinct().Order());

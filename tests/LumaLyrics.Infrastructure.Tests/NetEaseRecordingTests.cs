@@ -42,7 +42,7 @@ public class NetEaseRecordingTests
         Assert.True(NetEaseTranslationProvider.RecordingMatches(Local, source with { Album = Local.Album }));
     }
 
-    sealed class Handler(string lyric,bool noLyric=false,string? artist=null):HttpMessageHandler
+    sealed class Handler(string lyric,bool noLyric=false,string? artist=null,bool uncollected=false):HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
@@ -57,7 +57,7 @@ public class NetEaseRecordingTests
             }
             else
             {
-                value = new { code = 200, nolyric = noLyric, lrc = new { lyric } };
+                value = new { code = 200, nolyric = noLyric, uncollected, lrc = new { lyric } };
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(value))});
         }
@@ -78,17 +78,23 @@ public class NetEaseRecordingTests
     }
     [Theory]
     [InlineData("[99:00.00]纯音乐，请欣赏",true)]
-    [InlineData("",false)]
+    [InlineData("[00:03]纯音乐",true)]
+    [InlineData("[00:03]純音樂，無歌詞",true)]
+    [InlineData("[00:03]此歌曲为没有填词的纯音乐，请您欣赏",true)]
+    [InlineData("[00:03]此歌曲为没有填词的纯音乐，请欣赏",true)]
+    [InlineData("[00:03]Instrumental",true)]
+    [InlineData("[00:03]Instrumental only",true)]
+    [InlineData("[00:03]Pure music",true)]
     [InlineData("[00:01]We sing\n[00:05]纯音乐，请欣赏",false)]
     [InlineData("[00:00.00] 作词 : 无\n[00:01.00-1] 作曲 : Composer A",false)]
     [InlineData("[00:00.00-1] 作曲 : Composer A\n[00:04]Synthetic vocal line\n[00:05.00]纯音乐，请欣赏",false)]
     [InlineData("[00:00.00-1] 作曲 Composer A\n[00:05.00]纯音乐，请欣赏",false)]
     [InlineData("作词 : 无\n[00:00:00-1][00:01] 錄音：Engineer A\n[00:05.00]純音樂，請欣賞",true)]
-    public async Task OnlyAnExplicitWholeResponseMarkerCanProduceInstrumental(string raw,bool instrumental)
+    public async Task ANoticeMustDescribeTheWholeResponseToConfirmInstrumental(string raw,bool instrumental)
     {
         using var provider=new NetEaseTranslationProvider(new Handler(raw,true),TimeSpan.Zero);
         var result=await provider.LookupAsync(Local,default);
-        if(raw.Length==0){Assert.Empty(result);return;}
+        Assert.Equal(instrumental,NetEaseRecording.IsExplicitInstrumental(raw));
         var candidate=Assert.Single(result).OriginalCandidate;Assert.Equal(instrumental,candidate.Instrumental);
         if(instrumental)
         {
@@ -96,6 +102,31 @@ public class NetEaseRecordingTests
             Assert.True(LibraryPrefetcher.QualityOf(binding,Local));
         }
         else Assert.Equal(raw, candidate.Content);
+    }
+
+    [Theory]
+    [InlineData("",true,false,true)]
+    [InlineData(" \r\n ",true,false,true)]
+    [InlineData("[00:00.00-1] 作曲 : Composer A",true,false,true)]
+    [InlineData("",true,true,false)]
+    [InlineData("[00:00.00-1] 作曲 : Composer A",true,true,false)]
+    [InlineData("",false,false,false)]
+    public async Task NoLyricFlagRequiresACollectedResponseWithoutVocalText(string raw,bool noLyric,bool uncollected,bool accepted)
+    {
+        using var provider=new NetEaseTranslationProvider(new Handler(raw,noLyric,uncollected:uncollected),TimeSpan.Zero);
+        var result=await provider.LookupAsync(Local,default);
+        Assert.False(NetEaseRecording.IsExplicitInstrumental(raw));
+        if(!accepted){Assert.Empty(result);return;}
+
+        var match=Assert.Single(result);
+        var candidate=match.OriginalCandidate;
+        Assert.True(candidate.Instrumental);
+        Assert.Empty(candidate.Content);
+        Assert.Equal(NetEaseRecording.NoLyricEvidence,match.InstrumentalEvidence);
+        var binding=new LyricsBinding("b","t",candidate.Content,candidate.SourceLabel,false,0,true,ProviderJson:candidate.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding,Local));
+        Assert.False(LibraryPrefetcher.QualityOf(binding,Local with{Title="Different synthetic track"}));
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson=candidate.RawJson.Replace("nolyric:true","nolyric:false")},Local));
     }
 
     [Theory]

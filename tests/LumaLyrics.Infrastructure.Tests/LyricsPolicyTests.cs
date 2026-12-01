@@ -1,5 +1,6 @@
 using LumaLyrics.Core;
 using Microsoft.Data.Sqlite;
+using System.Text.Json.Nodes;
 namespace LumaLyrics.Infrastructure.Tests;
 public sealed class LyricsPolicyTests:IDisposable
 {
@@ -36,6 +37,7 @@ public sealed class LyricsPolicyTests:IDisposable
     [InlineData(30)]
     [InlineData(31)]
     [InlineData(32)]
+    [InlineData(33)]
     public void UpgradeInvalidatesOldFailuresOnceAndPreservesManualData(int previousPolicy)
     {
         Seed();
@@ -114,5 +116,38 @@ public sealed class LyricsPolicyTests:IDisposable
         var rows=await new LibraryWorkspaceCatalog(root).ReadAsync("own",1,default);
         Assert.Equal("来源暂不可用，尚未完成查询",rows.Songs.Single(s=>s.Track==Song).Status.Reason);
     }
+    [Fact]
+    public void MetadataInstrumentalCacheRequiresIntactEvidenceForTheSameRecording()
+    {
+        var track=Song with{Title="Own recording (Off-Vocal)"};
+        var session=track with{Artist=track.Artist+" — "+track.Album,Album=""};
+        var candidate=ExplicitInstrumentalMetadata.TryConfirm(session,[])!.Candidate;
+        var binding=new LyricsBinding("b","t","",candidate.SourceLabel,false,0,true,ProviderJson:candidate.RawJson);
+        Assert.True(LibraryPrefetcher.QualityOf(binding,session with{DurationMs=track.DurationMs+1000}));
+        Assert.False(LibraryPrefetcher.QualityOf(binding,track with{DurationMs=track.DurationMs+1001}));
+        Assert.False(LibraryPrefetcher.QualityOf(binding,track with{DurationMs=null}));
+        Assert.False(LibraryPrefetcher.QualityOf(binding,track with{Title="Own recording (off-vocal)"}));
+        Assert.False(LibraryPrefetcher.QualityOf(binding,track with{Album="Unrelated album"}));
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{Raw="unexpected vocal text"},track));
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{Plain=true},track));
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{Instrumental=false},track));
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson="{\"provider\":\"Metadata\""},track));
+
+        var provenance=JsonNode.Parse(candidate.RawJson)!.AsObject();
+        var recording=provenance["track"]!.AsObject();
+        recording["Title"]="Tampered title (Off-Vocal)";
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson=provenance.ToJsonString()},track));
+        recording["Title"]=track.Title;
+        recording.Remove("DurationMs");
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson=provenance.ToJsonString()},track));
+        recording["DurationMs"]=track.DurationMs;
+        provenance["kind"]="Other";
+        Assert.False(LibraryPrefetcher.QualityOf(binding with{ProviderJson=provenance.ToJsonString()},track));
+
+        var undated=track with{DurationMs=null};
+        var unknownDuration=ExplicitInstrumentalMetadata.TryConfirm(undated,[])!.Candidate;
+        Assert.True(LibraryPrefetcher.QualityOf(binding with{ProviderJson=unknownDuration.RawJson},track));
+    }
+
     public void Dispose(){SqliteConnection.ClearAllPools();if(Directory.Exists(root))Directory.Delete(root,true);}
 }

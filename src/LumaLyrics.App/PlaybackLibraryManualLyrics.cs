@@ -45,6 +45,13 @@ public sealed partial class PlaybackCoordinator
         ApplyLibraryOriginal(target,binding);
     }
 
+    internal void MarkLibraryInstrumental(LibraryPreparationTarget target)
+    {
+        var binding=repository.Save(target.Track,"","手动标记纯音乐",manual:true,instrumental:true,plain:false,
+            providerJson:null,expectedLibrary:Member(target),expectedBindingId:target.BindingId);
+        ApplyLibraryOriginal(target,binding);
+    }
+
     void ApplyLibraryOriginal(LibraryPreparationTarget target,LyricsBinding binding)
     {
         WorkspaceResultsRevision++;

@@ -11,11 +11,12 @@ public partial class MainWindow
     {
         var oldSource=settings.LibraryPath;bool online=settings.OnlineLookup;string theme=settings.UiTheme;
         SettingsWindow? preferences=null;
-        var tracks=Enumerable.Range(0,9).Select(i=>new Track("Own acquisition "+i,"Own author","Own album",479000)).ToArray();
+        var tracks=Enumerable.Range(0,10).Select(i=>new Track("Own acquisition "+i,"Own author","Own album",479000)).ToArray();
         tracks[1]=new("Kaze no Oto","Sora Hikari & Own guest","Kotoba no Umi - Single",479000);
         tracks[6]=tracks[6] with{Artist="Own singer A & Own singer B"};
         tracks[7]=tracks[7] with{Artist=tracks[6].Artist};
         tracks[8]=new("Own cast interlude","Own conductor & Own orchestra","Own stage work (Original 1986 London Cast)",479000);
+        tracks[9]=tracks[9] with{Title="Own backing track (Off Vocal)"};
         string[] lines=["We follow the river beyond the morning","We carry the light across the valley","The path remembers every quiet footstep","The distant hills are waiting for the sunrise","We leave the harbor with a song of our own","We reach the shore and rest beneath the stars"];
         string raw=string.Join("\n",lines.Select((line,i)=>$"[{i*40/60:00}:{i*40%60:00}]{line}")),plain=string.Join("\n",lines);
         string provenance=JsonSerializer.Serialize(new{id=991001,trackName=tracks[0].Title,artistName=tracks[0].Artist,albumName=tracks[0].Album,duration=479,syncedLyrics=raw,plainLyrics=plain,instrumental=false});
@@ -62,7 +63,8 @@ public partial class MainWindow
                         && r.Status.Reason?.Contains("Own unavailable source")==true)
                     && current.Any(r=>r.Track==tracks[6] && r.Status.Original==LibraryOriginalState.Ready)
                     && current.Any(r=>r.Track==tracks[7] && r.Status.Reason==otherEditionReason)
-                    && current.Any(r=>r.Track==tracks[8] && r.Status is {Original:LibraryOriginalState.Ready,Reason:null});
+                    && current.Any(r=>r.Track==tracks[8] && r.Status is {Original:LibraryOriginalState.Ready,Reason:null})
+                    && current.Any(r=>r.Track==tracks[9] && r.Status.Original==LibraryOriginalState.Instrumental);
             });
             var rows=panel.SongList.Items.Cast<LibraryManagedSong>().ToArray();
             checks["acquisition.actualPrepareCompletes"]=prepared&&!coordinator.WorkspaceBusy&&rows.Length==tracks.Length;
@@ -77,6 +79,9 @@ public partial class MainWindow
                 var castRow=rows.Single(r=>r.Track==tracks[8]);
                 checks["acquisition.collectiveCastRecoversPreviousFailure"]=castRow.Status is {Original:LibraryOriginalState.Ready,Reason:null}
                     && repo.FindReadOnly(tracks[8]) is {} castBinding && castBinding.ProviderJson==castJson && LibraryPrefetcher.QualityOf(castBinding,tracks[8]);
+                checks["acquisition.explicitBackingTitleSavesValidatedInstrumental"]=rows.Single(r=>r.Track==tracks[9]).Status.Original==LibraryOriginalState.Instrumental
+                    && repo.FindReadOnly(tracks[9]) is {Manual:false,Instrumental:true,Plain:false,Raw:"",Source:"录音标题标记 · 自动检查"} metadata
+                    && LibraryPrefetcher.QualityOf(metadata,tracks[9]);
             }
             string castReason=MatchRules.Score(tracks[8],collective).Reason;
             checks["acquisition.collectiveCastReasonLocalized"]=castReason.StartsWith("原版卡司署名与发行版相符",StringComparison.Ordinal)

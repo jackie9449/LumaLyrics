@@ -4,6 +4,8 @@ namespace LumaLyrics.Infrastructure;
 
 internal static partial class NetEaseRecording
 {
+    internal const string NoLyricEvidence = "nolyric:true";
+
     const string CreditText = @"(?:作词|作詞|作曲|编曲|編曲|制作人|製作人|词|詞|曲|演唱|原唱|监制|監製|混音|录音|錄音|母带|母帶)\s*[:：].*$";
 
     [GeneratedRegex(@"\s*-\s*(?:EP|Single)\s*$",RegexOptions.IgnoreCase)]private static partial Regex AlbumType();
@@ -26,13 +28,18 @@ internal static partial class NetEaseRecording
         // The title, edition markers and real duration must still pass the core gate.
         return MatchRules.Score(local,new(0,catalog with{Artist=local.Artist},null,null,false)).Eligible;
     }
+    internal static bool IsConfirmedInstrumentalEvidence(string? evidence)
+        => evidence == NoLyricEvidence || (!string.IsNullOrWhiteSpace(evidence) && IsExplicitInstrumental(evidence));
+
     internal static bool IsExplicitInstrumental(string raw)
     {
         var content = raw.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Where(line => !MetadataLine().IsMatch(line) && !CreditLine().IsMatch(line))
             .Select(line => Tags().Replace(line, ""));
         string text = MatchRules.Normalize(string.Concat(content));
-        return text is "纯音乐请欣赏" or "純音樂請欣賞" or "此歌曲为没有填词的纯音乐请您欣赏" or "此歌曲為沒有填詞的純音樂請您欣賞" or "instrumental";
+        return text is "纯音乐" or "纯音乐请欣赏" or "纯音乐无歌词"
+            or "此歌曲为没有填词的纯音乐请您欣赏" or "此歌曲为没有填词的纯音乐请欣赏"
+            or "instrumental" or "instrumentalonly" or "puremusic";
     }
 
     internal static bool IsCreditsOnlyPlaceholder(string raw)

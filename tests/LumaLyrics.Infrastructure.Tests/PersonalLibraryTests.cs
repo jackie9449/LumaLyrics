@@ -79,6 +79,30 @@ public sealed class PersonalLibraryTests : IDisposable
         using var zip=ZipFile.OpenRead(PathOf("own.lumalibrary.zip"));Assert.DoesNotContain(zip.Entries,e=>e.FullName.EndsWith(".dll")||e.FullName.Contains("prefetch.pause")||e.FullName.Contains("worker.json"));
         Assert.Equal("",File.ReadAllText(PathOf("source/library-prefetch.pause")));
     }
+    [Fact]
+    public void ManualAndMetadataInstrumentalsRoundTripThroughAPersonalZip()
+    {
+        using var source=Seed();
+        var manual=source.Save(Instrumental,"","手动标记纯音乐",manual:true,instrumental:true);
+        var metadataTrack=Missing with{Title="Own explicit recording (Inst.)"};
+        var candidate=ExplicitInstrumentalMetadata.TryConfirm(metadataTrack,[])!.Candidate;
+        var automatic=source.Save(metadataTrack,candidate.Content,candidate.SourceLabel+" · 自动检查",false,true,providerJson:candidate.RawJson);
+
+        var manifest=PersonalLibraryArchive.Export(PathOf("source"),PathOf("collection"));
+        var marked=manifest.Tracks.Single(t=>t.Track==Instrumental);
+        var recognized=manifest.Tracks.Single(t=>t.Track==metadataTrack);
+        Assert.True(marked.Manual);
+        Assert.False(recognized.Manual);
+        Assert.All(new[]{marked,recognized},track=>{Assert.Equal("Instrumental",track.LyricState);Assert.Null(track.LyricPath);});
+        PersonalLibraryArchive.CreateZip(PathOf("collection"),PathOf("own.lumalibrary.zip"));
+        PersonalLibraryArchive.Restore(PathOf("own.lumalibrary.zip"),PathOf("restored"));
+        using var restored=new LyricsRepository(PathOf("restored/lyrics.db"));
+        Assert.Equal(manual,restored.FindReadOnly(Instrumental));
+        var binding=Assert.IsType<LyricsBinding>(restored.FindReadOnly(metadataTrack));
+        Assert.Equal(automatic,binding);
+        Assert.True(LibraryPrefetcher.QualityOf(binding,metadataTrack));
+    }
+
     [Fact] public void ValidatedStaticFallbackIsExportedAsReadableTextAndRestored()
     {
         using var source=Seed();

@@ -69,7 +69,9 @@ public sealed class MusicLibraryCatalog(string root,string? libraryPath=null)
         command.Parameters.AddWithValue("$source",(object?)source??DBNull.Value);
         using var rows=command.ExecuteReader();while(rows.Read())
         {
-            token.ThrowIfCancellationRequested();string state=rows.GetString(6),kind=state=="Manual"?"Manual":state=="Cached"?rows.GetString(7):"";
+            token.ThrowIfCancellationRequested();
+            string state=rows.GetString(6),savedKind=rows.GetString(7);
+            string kind=savedKind=="Instrumental"?"Instrumental":state=="Manual"?"Manual":state=="Cached"?savedKind:"";
             var song=new MusicLibrarySong(rows.GetString(0),rows.GetString(1),new(rows.GetString(2),rows.GetString(3),rows.GetString(4),rows.IsDBNull(5)?null:rows.GetDouble(5)),LyricsKind:kind);result[song.Key]=song;
         }
         return result;
