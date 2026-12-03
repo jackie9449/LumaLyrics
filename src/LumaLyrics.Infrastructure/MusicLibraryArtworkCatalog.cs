@@ -6,7 +6,7 @@ namespace LumaLyrics.Infrastructure;
 /// <summary>Resolves current native identities to verified local images without downloads or database writes.</summary>
 public sealed class MusicLibraryArtworkCatalog(string root)
 {
-    sealed record ImageRecord(int Width,int Height,string Hash);
+    sealed record ImageRecord(int Width,int Height,long? FileLength);
     public IReadOnlyDictionary<string,string> Load(LibrarySnapshot? snapshot,IReadOnlyDictionary<string,AppleArtworkSource>? sources,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
@@ -16,8 +16,14 @@ public sealed class MusicLibraryArtworkCatalog(string root)
         if(File.Exists(database))
         {
             using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=database,Mode=SqliteOpenMode.ReadOnly,Pooling=false,DefaultTimeout=3}.ToString());db.Open();
-            using var cmd=db.CreateCommand();cmd.CommandText="SELECT ImageKey,Width,Height,Hash FROM ArtworkImages";
-            using(var rows=cmd.ExecuteReader())while(rows.Read()){token.ThrowIfCancellationRequested();images[rows.GetString(0)]=new(rows.GetInt32(1),rows.GetInt32(2),rows.GetString(3));}
+            bool hasFileLength=ArtworkCache.HasFileLength(db);
+            using var cmd=db.CreateCommand();
+            cmd.CommandText=hasFileLength?"SELECT ImageKey,Width,Height,FileLength FROM ArtworkImages":"SELECT ImageKey,Width,Height FROM ArtworkImages";
+            using(var rows=cmd.ExecuteReader())while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                images[rows.GetString(0)]=new(rows.GetInt32(1),rows.GetInt32(2),hasFileLength && !rows.IsDBNull(3)?rows.GetInt64(3):null);
+            }
             cmd.CommandText="SELECT Source,PersistentId,ImageKey FROM LibraryArtwork WHERE Active=1";
             using(var rows=cmd.ExecuteReader())while(rows.Read()){token.ThrowIfCancellationRequested();saved[rows.GetString(0)+"\0"+rows.GetString(1)]=rows.GetString(2);}
         }
@@ -28,13 +34,13 @@ public sealed class MusicLibraryArtworkCatalog(string root)
             {
                 var info=new FileInfo(path);
                 if(!info.Exists || info.Length>ImageDimensions.MaximumBytes)return null;
-                var (hash,width,height)=(expected?.Hash,expected?.Width??0,expected?.Height??0);
-                if(VerifiedImageCache.IsVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,hash,width,height))return path;
+                if(expected?.FileLength is { } expectedLength && info.Length!=expectedLength)return null;
+                var (width,height)=(expected?.Width??0,expected?.Height??0);
+                if(VerifiedImageCache.IsVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,width,height))return path;
 
-                var bytes=File.ReadAllBytes(path);token.ThrowIfCancellationRequested();
-                var size=ImageDimensions.Read(bytes);
-                if(expected is not null && (size!=(width,height) || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash,StringComparison.OrdinalIgnoreCase)))return null;
-                VerifiedImageCache.MarkVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,hash,width,height);
+                var size=ImageDimensions.ReadFileHeader(path);token.ThrowIfCancellationRequested();
+                if(expected is not null && size!=(width,height))return null;
+                VerifiedImageCache.MarkVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,width,height);
                 return path;
             }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException){}

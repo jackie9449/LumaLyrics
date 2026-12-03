@@ -35,15 +35,30 @@ public sealed class ArtworkCache : IDisposable
                 if(!needsInitialization)return;
                 Execute("""
                     PRAGMA journal_mode=WAL;
-                    CREATE TABLE IF NOT EXISTS ArtworkImages(ImageKey TEXT PRIMARY KEY,Width INTEGER,Height INTEGER,Hash TEXT,SourceUrl TEXT);
+                    CREATE TABLE IF NOT EXISTS ArtworkImages(ImageKey TEXT PRIMARY KEY,Width INTEGER,Height INTEGER,Hash TEXT,SourceUrl TEXT,FileLength INTEGER);
                     CREATE TABLE IF NOT EXISTS LibraryArtwork(Source TEXT,PersistentId TEXT,Fingerprint TEXT,Title TEXT,Artist TEXT,Album TEXT,Duration REAL,ImageKey TEXT,RemoteUrl TEXT,LocalPath TEXT,State TEXT,Detail TEXT,RetryUtc TEXT,Active INTEGER,PRIMARY KEY(Source,PersistentId));
                     CREATE INDEX IF NOT EXISTS IX_Artwork_Fingerprint ON LibraryArtwork(Fingerprint,Active);
                     CREATE INDEX IF NOT EXISTS IX_Artwork_ImageKey ON LibraryArtwork(ImageKey);
                     """);
+                if(!HasFileLength(db))
+                {
+                    using var migration=db.BeginTransaction(deferred:false);
+                    if(!HasFileLength(db))Execute("ALTER TABLE ArtworkImages ADD COLUMN FileLength INTEGER");
+                    migration.Commit();
+                }
                 initialized[dbPath]=1;
             }
         }
         catch{db.Dispose();throw;}
+    }
+    internal static bool HasFileLength(SqliteConnection connection)
+    {
+        using var command=connection.CreateCommand();
+        command.CommandText="PRAGMA table_info(ArtworkImages)";
+        using var columns=command.ExecuteReader();
+        while(columns.Read())
+            if(columns.GetString(1).Equals("FileLength",StringComparison.OrdinalIgnoreCase))return true;
+        return false;
     }
     SqliteCommand Command(string sql,params (string,object?)[] parameters)
     {var c=db.CreateCommand();c.CommandText=sql;foreach(var (name,value) in parameters)c.Parameters.AddWithValue(name,value??DBNull.Value);return c;}
@@ -127,24 +142,16 @@ public sealed class ArtworkCache : IDisposable
     }
     public CachedArtwork? Read(string key)
     {
-        using var c=Command("SELECT Width,Height,Hash,SourceUrl FROM ArtworkImages WHERE ImageKey=$key",("$key",key));using var r=c.ExecuteReader();if(!r.Read())return null;
+        using var c=Command("SELECT Width,Height,SourceUrl,FileLength FROM ArtworkImages WHERE ImageKey=$key",("$key",key));using var r=c.ExecuteReader();if(!r.Read())return null;
         try
         {
-            var (width,height,expectedHash,sourceUrl)=(r.GetInt32(0),r.GetInt32(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3));
+            var (width,height,sourceUrl)=(r.GetInt32(0),r.GetInt32(1),r.IsDBNull(2)?null:r.GetString(2));
+            long? expectedLength=r.IsDBNull(3)?null:r.GetInt64(3);
             var path=ImagePath(key);
             var info=new FileInfo(path);
-            if(!info.Exists || info.Length>ImageDimensions.MaximumBytes)return null;
-            long length=info.Length,lastWrite=info.LastWriteTimeUtc.Ticks;
-            bool verified=VerifiedImageCache.IsVerified(info.FullName,length,lastWrite,expectedHash,width,height);
+            if(!info.Exists || info.Length>ImageDimensions.MaximumBytes || (expectedLength is { } length && info.Length!=length))return null;
             var bytes=File.ReadAllBytes(path);
-            if(verified)
-            {
-                info.Refresh();
-                if(info.Exists && bytes.LongLength==length && info.Length==length && info.LastWriteTimeUtc.Ticks==lastWrite)
-                    return new(bytes,width,height,sourceUrl);
-            }
-            if(ImageDimensions.Read(bytes)!=(width,height) || !Convert.ToHexString(SHA256.HashData(bytes)).Equals(expectedHash,StringComparison.OrdinalIgnoreCase))return null;
-            if(!verified)VerifiedImageCache.MarkVerified(info.FullName,length,lastWrite,expectedHash,width,height);
+            if((expectedLength.HasValue && bytes.LongLength!=expectedLength.Value) || ImageDimensions.ReadHeader(bytes)!=(width,height))return null;
             return new(bytes,width,height,sourceUrl);
         }
         catch(Exception e) when(e is IOException or InvalidDataException){return null;}
@@ -160,10 +167,18 @@ public sealed class ArtworkCache : IDisposable
             File.Move(temp,path,true);
             var info=new FileInfo(path);
             if(info.Exists && info.Length==bytes.LongLength && info.LastWriteTimeUtc.Ticks==lastWrite)
-                VerifiedImageCache.MarkVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,hash,width,height);
+            {
+                // The full PNG scan can accept trailing bytes. Prime only the checks the reader would accept.
+                try
+                {
+                    if(ImageDimensions.ReadHeader(bytes)==(width,height))
+                        VerifiedImageCache.MarkVerified(info.FullName,info.Length,info.LastWriteTimeUtc.Ticks,width,height);
+                }
+                catch(InvalidDataException){}
+            }
         }
         finally{if(File.Exists(temp))File.Delete(temp);}
-        Execute("INSERT INTO ArtworkImages VALUES($key,$w,$h,$hash,$url) ON CONFLICT(ImageKey) DO UPDATE SET Width=excluded.Width,Height=excluded.Height,Hash=excluded.Hash,SourceUrl=excluded.SourceUrl",("$key",item.ImageKey),("$w",width),("$h",height),("$hash",hash),("$url",item.RemoteUri?.AbsoluteUri));
+        Execute("INSERT INTO ArtworkImages(ImageKey,Width,Height,Hash,SourceUrl,FileLength) VALUES($key,$w,$h,$hash,$url,$len) ON CONFLICT(ImageKey) DO UPDATE SET Width=excluded.Width,Height=excluded.Height,Hash=excluded.Hash,SourceUrl=excluded.SourceUrl,FileLength=excluded.FileLength",("$key",item.ImageKey),("$w",width),("$h",height),("$hash",hash),("$url",item.RemoteUri?.AbsoluteUri),("$len",bytes.LongLength));
         MarkCached(item.ImageKey,width>=1000&&height>=1000);
     }
     public void MarkCached(string key,bool highResolution)=>Execute("UPDATE LibraryArtwork SET State='Cached',Detail=$detail,RetryUtc=$retry WHERE ImageKey=$key",("$key",key),("$detail",highResolution?"Apple Music 封面 · 实际尺寸达到高清标准":"已保存可用封面；高清版本稍后重试"),("$retry",highResolution?null:DateTimeOffset.UtcNow.AddMinutes(15).ToString("O")));

@@ -81,6 +81,40 @@ public class ArtworkTests : IDisposable
         var image=Png(1200,1190);Assert.Equal((1200,1190),ImageDimensions.Read(image));Assert.Throws<InvalidDataException>(()=>ImageDimensions.Read(image[..24]));
         Assert.Throws<InvalidDataException>(()=>ImageDimensions.Read("not image"u8.ToArray()));
     }
+    static byte[] JpegWithExif()
+    {
+        // A 19 × 13 grayscale JPEG. The six blocks contain only zero coefficients.
+        return
+        [
+            0xff,0xd8,
+            0xff,0xe1,0,22, .."Exif\0\0II"u8, 42,0,8,0,0,0,0,0,0,0,0,0,
+            0xff,0xdb,0,67,0, ..Enumerable.Repeat((byte)1,64),
+            0xff,0xc0,0,11,8,0,13,0,19,1,1,0x11,0,
+            0xff,0xc4,0,38,
+            0,1, ..new byte[15], 0,
+            0x10,1, ..new byte[15], 0,
+            0xff,0xda,0,8,1,1,0,0,63,0,
+            0,0x0f,0xff,0xd9
+        ];
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FastImageReadersCheckDimensionsAndRequireTheExactEnd(bool jpeg)
+    {
+        var image=jpeg?JpegWithExif():Png(19,13);
+        string path=Path.Combine(root,"cover.img");
+        File.WriteAllBytes(path,image);
+        Assert.Equal((19,13),ImageDimensions.ReadHeader(image));
+        Assert.Equal((19,13),ImageDimensions.ReadFileHeader(path));
+
+        foreach(var invalid in new byte[][]{image[..^1], [..image,1,2,3], "not an image"u8.ToArray()})
+        {
+            File.WriteAllBytes(path,invalid);
+            Assert.Throws<InvalidDataException>(()=>ImageDimensions.ReadHeader(invalid));
+            Assert.Throws<InvalidDataException>(()=>ImageDimensions.ReadFileHeader(path));
+        }
+    }
     [Fact] public async Task ConfirmedAlbumReferenceSuppliesCoverAcrossContributingArtists()
     {
         var snapshot=new LibrarySnapshot("fixture",2,[new("01",track,"A1"),new("02",track with{Artist="Contributing artist"},"A1")],"hash");

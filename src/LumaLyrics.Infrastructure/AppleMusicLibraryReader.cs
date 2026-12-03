@@ -48,6 +48,7 @@ public sealed partial class AppleMusicLibraryReader
             // Shares between callers must not expose mutable arrays or lists.
             snapshot=snapshot with
             {
+                SourceHash=$"{key.Length:X}:{key.LastWriteUtcTicks:X}",
                 Tracks=Array.AsReadOnly(snapshot.Tracks.ToArray()),
                 Playlists=Array.AsReadOnly(snapshot.Playlists.Select(playlist=>playlist with
                 {
@@ -130,7 +131,7 @@ public sealed partial class AppleMusicLibraryReader
         var storedIds=tracks.Select(t=>t.PersistentId).ToHashSet(StringComparer.Ordinal);
         if(!membership.IsSubsetOf(storedIds))throw new InvalidDataException("资料库主清单引用了缺失曲目，稍后同步完成后重试。");
         var library=tracks.Where(t=>membership.Contains(t.PersistentId)).ToArray();
-        return new(path,library.Length,library,Convert.ToHexString(SHA256.HashData(bytes))){StoredTrackCount=expected,Playlists=playlists};
+        return new(path,library.Length,library,$"{bytes.Length:X}"){StoredTrackCount=expected,Playlists=playlists};
     }
 
     static int ChunkSize(byte[] payload,int offset,int end)

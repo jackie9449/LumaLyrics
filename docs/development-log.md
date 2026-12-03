@@ -2,6 +2,13 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-03 · 移除冷启动及常规读取路径的整文件 SHA-256 防御性校验
+
+- **封面冷启动与读路径去全文件读盘与哈希**：在 `ImageDimensions` 新增仅读取 PNG 头尾块与 JPEG 标记头尾段的快速校验入口 `ReadHeader` 与 `ReadFileHeader`（不扫描整张图片数据，继续拦截截断、尾部破坏及非图片字节）；`ArtworkCache` 在 `ArtworkImages` 表新增 `FileLength` 列并兼容迁移旧库（`Save()` 继续写入 `Hash` 与 `FileLength` 供个人备份校验使用），`Read()` 改用长度匹配与 `ReadHeader` 校验并移除 `SHA256.HashData`；`MusicLibraryArtworkCatalog` 在只读打开旧库时按 `PRAGMA table_info(ArtworkImages)` 自适应读取 `FileLength`，`Verify()` 改用 `FileLength` 与 `ReadFileHeader` 流式头尾校验，不再执行 `File.ReadAllBytes` 与 `SHA256.HashData`；`VerifiedImageCache` 键中同步移除 `ExpectedHash`（短 URL/路径字符串生成 `ImageKey` 保留）。
+- **资料库读取去整文件哈希**：`AppleMusicLibraryReader.Parse()` 与 `Read()` 移除对整个 `Library.musicdb` 字节数组的 `SHA256.HashData` 计算，改用文件长度及时间戳标识填充 `LibrarySnapshot.SourceHash`。
+- **补充测试与验证**：在 `ArtworkTests` 与 `MusicLibraryArtworkTests` 补充 `ReadHeader`/`ReadFileHeader`（含 EXIF 段 JPEG、PNG、截断与尾部损坏）及旧版无 `FileLength` 列 `artwork.db` 只读浏览与可写迁移测试。
+- **验证结果**：`./.tools/dotnet/dotnet.exe test LumaLyrics.slnx -c Release` 通过 Core 493/493、Infrastructure 1,005/1,005，共 1,498 项全部通过（0 失败、0 跳过；NuGet 漏洞数据源不可达产生 `NU1900` 警告）；Release 构建 0 警告、0 错误；通过 `.NET` 宿主与临时 `--data-dir` 运行隔离 `--verify-ui` 复测：`--verify-library-browser` 108/108、`--verify-runtime-performance` 62/62 全部通过。个人备份封面篡改校验、实机 Apple Music 同步及其余 UI 专项沿用上轮范围，本次未重复实测。
+
 ## 2026-12-01 · 全链路运行效率优化（三批：I/O 哈希缓存、后台轮询去重与稳态渲染减负）
 
 - **P0（消除全库 SHA-256 重算与重复读盘）**：新增进程内有界 `VerifiedImageCache`（上限 4,096 条，按路径、大小、修改时间、预期哈希及尺寸键控），`MusicLibraryArtworkCatalog` 命中即跳过 `File.ReadAllBytes` 与 SHA-256 重算，`ArtworkCache.Read` 命中跳过尺寸解析与哈希重算，`ArtworkCache` 复用初始化标记与批量 `Sync` 预备命令；`AppleMusicLibraryReader.Read` 按路径/长度/修改时间复用最多 4 份 `Library.musicdb` 解析快照；`PlaybackQueueSidebar` 与 `MusicLibraryArtworkRefresh` 仅在总数/已缓存/高清数/运行态变化时触发刷新，忽略纯提示文案变化；`Track.Fingerprint` 按实例懒缓存并保留记录值相等与 `with` 语义；`PersonalLibrarySnapshot.Export` 改用指纹字典索引绑定匹配。

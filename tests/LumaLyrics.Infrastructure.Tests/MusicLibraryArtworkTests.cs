@@ -72,6 +72,49 @@ public sealed class MusicLibraryArtworkTests:IDisposable
     {
         string path=Save(Source(),"new");Assert.Equal(path,new MusicLibraryArtworkCatalog(root).Load(Snapshot(),null)["native\0new"]);
     }
+    [Fact] public void LegacyArtworkIsReadWithoutWritesAndMigratedOnWritableOpen()
+    {
+        string directory=Path.Combine(root,"cache","artwork");
+        Directory.CreateDirectory(directory);
+        string key=new('A',64);
+        string imagePath=Path.Combine(directory,key+".img");
+        File.WriteAllBytes(imagePath,png);
+        string databasePath=Path.Combine(root,"artwork.db");
+        string connectionString=new SqliteConnectionStringBuilder{DataSource=databasePath,Pooling=false}.ToString();
+        using(var legacy=new SqliteConnection(connectionString))
+        {
+            legacy.Open();
+            using var command=legacy.CreateCommand();
+            command.CommandText="""
+                CREATE TABLE ArtworkImages(ImageKey TEXT PRIMARY KEY,Width INTEGER,Height INTEGER,Hash TEXT,SourceUrl TEXT);
+                CREATE TABLE LibraryArtwork(Source TEXT,PersistentId TEXT,Fingerprint TEXT,Title TEXT,Artist TEXT,Album TEXT,Duration REAL,ImageKey TEXT,RemoteUrl TEXT,LocalPath TEXT,State TEXT,Detail TEXT,RetryUtc TEXT,Active INTEGER,PRIMARY KEY(Source,PersistentId));
+                INSERT INTO ArtworkImages VALUES($key,1,1,'legacy-hash',NULL);
+                INSERT INTO LibraryArtwork(Source,PersistentId,ImageKey,State,Active) VALUES('native','new',$key,'Cached',1);
+                """;
+            command.Parameters.AddWithValue("$key",key);
+            command.ExecuteNonQuery();
+        }
+        var before=File.ReadAllBytes(databasePath);
+        var catalog=new MusicLibraryArtworkCatalog(root);
+        Assert.Equal(imagePath,Assert.Single(catalog.Load(Snapshot(),null)).Value);
+        Assert.Equal(before,File.ReadAllBytes(databasePath));
+
+        using var cache=new ArtworkCache(root);
+        Assert.Equal(png,cache.Read(key)?.Bytes);
+        using var upgraded=new SqliteConnection(connectionString);
+        upgraded.Open();
+        using var verify=upgraded.CreateCommand();
+        verify.CommandText="SELECT FileLength,Hash FROM ArtworkImages";
+        using(var row=verify.ExecuteReader())
+        {
+            Assert.True(row.Read());
+            Assert.True(row.IsDBNull(0));
+            Assert.Equal("legacy-hash",row.GetString(1));
+        }
+        cache.Save(new("native","new",song,key,null,null),png);
+        verify.CommandText="SELECT FileLength FROM ArtworkImages";
+        Assert.Equal(png.LongLength,verify.ExecuteScalar());
+    }
     [Fact] public void CancelledReadCreatesNothing()
     {
         using var cancel=new CancellationTokenSource();cancel.Cancel();
