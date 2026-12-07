@@ -2,7 +2,7 @@
 
 **让音乐，有迹可循。** 为 Windows Apple Music 设计的桌面歌词应用，支持动态原词、独立悬浮歌词、中文译文与本机音乐库。
 
-[下载 1.4.0](https://github.com/jackie9449/LumaLyrics/releases/tag/v1.4.0) · [更新记录](docs/release-notes.md) · [使用与故障反馈](https://github.com/jackie9449/LumaLyrics/issues)
+[下载 1.4.0](https://github.com/jackie9449/LumaLyrics/releases/tag/v1.4.0) · [Android 版](https://github.com/jackie9449/LumaLyrics-Android) · [更新记录](docs/release-notes.md) · [使用与故障反馈](https://github.com/jackie9449/LumaLyrics/issues)
 
 ![六套主应用主题](docs/screenshots-ui-v0180/theme-collection.png)
 
@@ -18,6 +18,10 @@
 两种版本使用同一程序与随包 .NET 运行时，无需另装 SDK 或填写 Apple API 密钥。启动器使用 Windows 自带的 .NET Framework，保留 `Launch.vbs` 作为兼容入口。发布页同时提供 SHA-256 校验文件。程序与安装包暂未进行代码签名。
 
 升级前从旧版托盘菜单选择 **退出**，再运行安装程序或解压新版。安装、升级与卸载均保留原有个人歌词、译文、封面和设置；关闭主窗口后程序可继续留在托盘，卸载前请先退出。
+
+## Android 端
+
+Android 端在独立仓库 [jackie9449/LumaLyrics-Android](https://github.com/jackie9449/LumaLyrics-Android) 维护，复用本仓库的 `LumaLyrics.Core` 与 `LumaLyrics.Infrastructure` 歌词匹配、译文和词库核心，最新版本为 [v1.3.16](https://github.com/jackie9449/LumaLyrics-Android/releases/tag/v1.3.16)。支持直接导入 Windows 桌面端导出的个人资料备份（`ZIP`、目录、`lyrics.db`、`translations.db` 及 `settings.json` 多语言字体配置）。
 
 ## 1.4.0 带来什么
 
@@ -45,9 +49,7 @@
 - **一次交接批量中文翻译。** 优先使用现有译文，缺失或主动重译时生成本地 agent 任务；复制一份提示词即可开始，支持分块续做、结果校验接收及旧版恢复。
 - **原词与音乐浏览改进。** 手动／自动补充搜索保留录音核对；歌单支持具体位置选择和原生播放模式，进度条支持跳转与拖动预览。原生歌单操作仍受客户端现场兼容性限制。
 
-- **悬停即可控制播放。** 悬浮歌词未锁定时，指针移到歌词上，合并工具栏出现上一曲、播放/暂停、下一曲与功能按钮；移入按钮可继续操作，离开后收起。锁定后保持点击穿透，外观编辑、拖动和纯音乐状态不显示控制条。
-
-悬浮工具栏的「居中」只调整横向位置，纵向保持不变。工具栏整体贴近歌词并避让屏幕边缘，窄窗时两侧功能区换行。移动、缩放及屏幕变化时，歌词窗口限制在当前显示器的工作区内。
+- **悬停即可控制播放。** 悬浮歌词未锁定时，指针移到歌词上，合并工具栏出现上一曲、播放/暂停、下一曲与功能按钮；移入按钮可继续操作，离开后收起。锁定后保持点击穿透，外观编辑、拖动和纯音乐状态不显示控制条。悬浮工具栏的「居中」只调整横向位置，纵向保持不变。工具栏整体贴近歌词并避让屏幕边缘，窄窗时两侧功能区换行。移动、缩放及屏幕变化时，歌词窗口限制在当前显示器的工作区内。
 - **六套完整主应用设计。** 液态玻璃、雾白、柔塑、纸间、夜航、构成，各有排版、字体、面板形状、封面装帧和导航风格。音乐库、设置与弹窗使用同一套设计语言。
 - **安装与便携两种分发。** 安装版自动创建桌面入口，并支持 Windows“已安装的应用”卸载；便携版完整解压即可运行。
 
@@ -116,5 +118,3 @@ UI 验证须通过 `--data-dir` 使用软件目录外的隔离目录，不启动
 ## 换机开发入口
 
 当前全部更新与恢复步骤见 [接手说明](CODEX_HANDOFF.md)、[2026-11-11 更新索引](docs/updates-2026-11-11.md)和[本地开发记录](docs/development-log.md)。开发迁移包包含完整 Git 历史、SDK 与离线依赖，使用包内 Restore-Workspace.ps1 在新目录恢复；个人资料另行备份。
-
-支持 Argos 英、法、德、西、日、韩语→中文离线基础机翻（后五语经英语中转）：设置 → 资料库与歌词 → 总览准备组件，歌曲页可批量生成。按所选语言准备，英文完整组件约 118 MB，自动识别全部约 856 MB；此后本机推理，现有译文优先，来源/agent 可升级机翻。详见 [离线翻译指南](docs/offline-translation.md)。

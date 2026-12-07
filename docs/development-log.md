@@ -2,6 +2,11 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-07 · 更新桌面端 README 并补充 Android 独立仓库入口
+
+- 在 `README.md` 顶部导航与「下载与安装」后新增独立仓库 [jackie9449/LumaLyrics-Android](https://github.com/jackie9449/LumaLyrics-Android)（最新 `v1.3.16`）入口与桌面备份导入说明，同时修正 `1.2.0` 列表断行并清理文末重复的 Argos 离线翻译段落。
+- 仅修改文档，无源码与分发二进制改动。
+
 ## 2026-12-07 · 发布 LumaLyrics 1.4.0 正式版
 
 - 基于 `486296c`（自 `v1.3.0` 起共 42 个纯桌面端与共享核心提交），将桌面端产品版本升为 `1.4.0`（`Directory.Build.props`），同步更新 `README.md` 下载入口与 `docs/release-notes.md`，延续 Windows x64 安装版与便携版分发并保持个人资料目录独立。
