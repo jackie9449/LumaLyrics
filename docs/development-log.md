@@ -2,6 +2,12 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-07 · 发布 LumaLyrics 1.4.0 正式版
+
+- 基于 `486296c`（自 `v1.3.0` 起共 42 个纯桌面端与共享核心提交），将桌面端产品版本升为 `1.4.0`（`Directory.Build.props`），同步更新 `README.md` 下载入口与 `docs/release-notes.md`，延续 Windows x64 安装版与便携版分发并保持个人资料目录独立。
+- 在独立 `release-1.4.0` worktree 内使用仓库自带 `.NET 10.0.402` SDK 执行锁定还原、Release 构建与全量单元测试：`build -c Release --no-restore -p:NuGetAudit=false` 通过（0 警告、0 错误）；`test -c Release --no-build --no-restore -p:NuGetAudit=false` 通过 Core 493/493、Infrastructure 1,005/1,005，合计 1,498/1,498 全部通过（0 失败、0 跳过）。
+- 随后在该已定稿源码树上执行 `scripts/publish.ps1`、`scripts/publish-installer.ps1` 与 `scripts/verify-release.ps1` 生成并校验便携版 ZIP 与安装程序；本轮发布准备未重复运行隔离 UI 专项与实机 Apple Music 同步。
+
 ## 2026-12-03 · 移除冷启动及常规读取路径的整文件 SHA-256 防御性校验
 
 - **封面冷启动与读路径去全文件读盘与哈希**：在 `ImageDimensions` 新增仅读取 PNG 头尾块与 JPEG 标记头尾段的快速校验入口 `ReadHeader` 与 `ReadFileHeader`（不扫描整张图片数据，继续拦截截断、尾部破坏及非图片字节）；`ArtworkCache` 在 `ArtworkImages` 表新增 `FileLength` 列并兼容迁移旧库（`Save()` 继续写入 `Hash` 与 `FileLength` 供个人备份校验使用），`Read()` 改用长度匹配与 `ReadHeader` 校验并移除 `SHA256.HashData`；`MusicLibraryArtworkCatalog` 在只读打开旧库时按 `PRAGMA table_info(ArtworkImages)` 自适应读取 `FileLength`，`Verify()` 改用 `FileLength` 与 `ReadFileHeader` 流式头尾校验，不再执行 `File.ReadAllBytes` 与 `SHA256.HashData`；`VerifiedImageCache` 键中同步移除 `ExpectedHash`（短 URL/路径字符串生成 `ImageKey` 保留）。

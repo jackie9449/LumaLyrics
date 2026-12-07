@@ -2,7 +2,7 @@
 
 **让音乐，有迹可循。** 为 Windows Apple Music 设计的桌面歌词应用，支持动态原词、独立悬浮歌词、中文译文与本机音乐库。
 
-[下载 1.3.0](https://github.com/jackie9449/LumaLyrics/releases/tag/v1.3.0) · [更新记录](docs/release-notes.md) · [使用与故障反馈](https://github.com/jackie9449/LumaLyrics/issues)
+[下载 1.4.0](https://github.com/jackie9449/LumaLyrics/releases/tag/v1.4.0) · [更新记录](docs/release-notes.md) · [使用与故障反馈](https://github.com/jackie9449/LumaLyrics/issues)
 
 ![六套主应用主题](docs/screenshots-ui-v0180/theme-collection.png)
 
@@ -12,12 +12,19 @@
 
 | 版本 | 下载 | 使用方式 |
 | --- | --- | --- |
-| 安装版 | [LumaLyrics-1.3.0-setup-win-x64.exe](https://github.com/jackie9449/LumaLyrics/releases/download/v1.3.0/LumaLyrics-1.3.0-setup-win-x64.exe) | 双击安装，默认安装到当前用户目录，并创建名为 **浮光歌词** 的桌面快捷方式与开始菜单入口。无需管理员权限。 |
-| 便携版 | [LumaLyrics-1.3.0-portable-win-x64.zip](https://github.com/jackie9449/LumaLyrics/releases/download/v1.3.0/LumaLyrics-1.3.0-portable-win-x64.zip) | 完整解压后双击 **浮光歌词.exe**。程序不写入系统安装目录，个人资料仍独立存储。 |
+| 安装版 | [LumaLyrics-1.4.0-setup-win-x64.exe](https://github.com/jackie9449/LumaLyrics/releases/download/v1.4.0/LumaLyrics-1.4.0-setup-win-x64.exe) | 双击安装，默认安装到当前用户目录，并创建名为 **浮光歌词** 的桌面快捷方式与开始菜单入口。无需管理员权限。 |
+| 便携版 | [LumaLyrics-1.4.0-portable-win-x64.zip](https://github.com/jackie9449/LumaLyrics/releases/download/v1.4.0/LumaLyrics-1.4.0-portable-win-x64.zip) | 完整解压后双击 **浮光歌词.exe**。程序不写入系统安装目录，个人资料仍独立存储。 |
 
 两种版本使用同一程序与随包 .NET 运行时，无需另装 SDK 或填写 Apple API 密钥。启动器使用 Windows 自带的 .NET Framework，保留 `Launch.vbs` 作为兼容入口。发布页同时提供 SHA-256 校验文件。程序与安装包暂未进行代码签名。
 
 升级前从旧版托盘菜单选择 **退出**，再运行安装程序或解压新版。安装、升级与卸载均保留原有个人歌词、译文、封面和设置；关闭主窗口后程序可继续留在托盘，卸载前请先退出。
+
+## 1.4.0 带来什么
+
+- **自动查词策略升级（v9 → v35）。** 支持繁简折叠、跨区 Apple/NetEase 曲库校验、双语标题、客席/联名/音乐剧卡司署名、现场版与多段标题区分及经 Apple 校验的 LRCLIB 回退，同时支持冒号毫秒 LRC 标签。
+- **纯音乐识别与批量标记。** 扩充自动纯音乐检测，支持在「资料库与歌词 → 歌曲」单选或 Ctrl/Shift 多选后右键批量标记纯音乐。
+- **诊断日志与只读探测。** 新增结构化轮转日志、崩溃捕获、诊断查看器与脱敏摘要导出，并提供只读曲库诊断工具 `LumaLyrics.Probe`。
+- **界面与运行性能优化。** 新增 Win11 DWM 边框、统一矢量图标与主题动效细节、封面异步淡入与主歌词防重排；移除冷启动封面与资料库整文件 SHA-256 校验，降低后台轮询与稳态渲染开销。
 
 ## 1.3.0 带来什么
 
