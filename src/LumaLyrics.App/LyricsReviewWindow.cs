@@ -41,9 +41,17 @@ internal sealed class LyricsReviewWindow:Window
         ThemeManager.Bind(comparisons,Control.BackgroundProperty,"PanelBrush");ThemeManager.Bind(comparisons,Control.ForegroundProperty,"TextBrush");Grid.SetRow(comparisons,2);root.Children.Add(comparisons);
         coordinator.Updated+=RefreshTrack;RefreshTrack();Closed+=(_,_)=>{closed=true;running?.Cancel();coordinator.Updated-=RefreshTrack;};
     }
-    void RefreshTrack(){if(!closed)current.Text=coordinator.ActiveTrack is { } track?track.Title+" · "+track.Artist:UiText.T("请在 Apple Music 中选择歌曲");}
+    void RefreshTrack()
+    {
+        if(closed)return;
+        bool native=coordinator.CanReviewNativeApple;
+        current.Text=native && coordinator.ActiveTrack is { } track?track.Title+" · "+track.Artist:UiText.T("原词校对仅支持已连接的 Apple Music。");
+        if(!native)running?.Cancel();
+        recognize.IsEnabled=reference.IsEnabled=native && running is null;
+    }
     internal async Task CaptureAsync(bool image)
     {
+        if(!coordinator.CanReviewNativeApple){status.Text=UiText.T("原词校对仅支持已连接的 Apple Music。");return;}
         if(running is not null || coordinator.ActiveTrack is not { } track || coordinator.Document is not {IsSynced:true,Instrumental:false} original){status.Text=UiText.T("请先为当前歌曲准备可确认的动态原词，再开始校对。");return;}
         running=new CancellationTokenSource();var token=running.Token;recognize.IsEnabled=reference.IsEnabled=false;stop.IsEnabled=true;status.Text=image?UiText.T("正在定位 Apple Music 歌词，并在本机识别…"):UiText.T("正在读取 Apple Music 的原生文字参考…");
         try
@@ -57,7 +65,7 @@ internal sealed class LyricsReviewWindow:Window
         catch(OperationCanceledException){if(!closed)status.Text=UiText.T("已停止；已有歌词与校对记录已保留。");}
         catch(Exception ex) when(ex is InvalidOperationException or IOException or System.Runtime.InteropServices.ExternalException or UnauthorizedAccessException)
         {if(!closed)status.Text=UiText.Status(ex.Message);}
-        finally{running.Dispose();running=null;if(!closed){recognize.IsEnabled=reference.IsEnabled=true;stop.IsEnabled=false;}}
+        finally{running.Dispose();running=null;if(!closed){RefreshTrack();stop.IsEnabled=false;}}
     }
     internal void ShowReport(LyricsOcrReport report){ComparedLines=report.Lines;comparisons.ItemsSource=report.Lines.Select(line=>new ReviewRow(line)).ToArray();}
     sealed record ReviewRow(LyricsOcrComparedLine Line)

@@ -142,6 +142,8 @@ public sealed class CandidateWindow : Window
 {
     readonly PlaybackCoordinator coordinator;Track? target,searchQuery;readonly PlaybackSnapshot? playbackTarget;
     readonly LibraryPreparationTarget? libraryTarget;
+    AlbumOriginalExpectation? albumExpectation;
+    readonly ComboBox filter;readonly Button album;
     readonly ListBox list;readonly TextBox preview;readonly TextBlock status,targetLabel;readonly Button choose;
     readonly CancellationTokenSource searchLifetime=new();CancellationTokenSource? activeSearch;long searchVersion;bool searching,closed;
     public CandidateWindow(PlaybackCoordinator coordinator)
@@ -152,10 +154,14 @@ public sealed class CandidateWindow : Window
     {
         this.coordinator=coordinator;this.libraryTarget=libraryTarget;
         target=libraryTarget?.Track??coordinator.ActiveTrack;searchQuery=target;playbackTarget=coordinator.Snapshot;
+        albumExpectation=target is null?null:coordinator.CaptureAlbumOriginalExpectation(target);
         Title=UiText.T(libraryTarget is null?"浮光歌词 · 更换歌词":"手动查词");
         var p=DialogUi.Panel(this,UiText.T("选择适合这首歌的版本"),UiText.T("手动搜索只改变搜索条件，所选歌词直接应用到绑定目标。确认后锁定绑定，自动查询不会覆盖你的选择。"));
         var searchCard = DialogUi.Card(p, UiText.T("绑定目标与搜索"));
         targetLabel=new TextBlock{Text=TargetText(),TextWrapping=TextWrapping.Wrap};searchCard.Children.Add(targetLabel);
+        var refreshPreference=AlbumSourceUi.Attach(this,searchCard,coordinator,()=>target);
+        filter=AlbumSourceUi.Filter(searchCard,["NetEase","QqMusic","LRCLIB","Amll"]);
+        filter.SelectionChanged+=async (_,_)=>{if(searchQuery is {} query)await SearchAsync(query);};
         status=new TextBlock{TextWrapping=TextWrapping.Wrap};
         ThemeManager.Bind(status, TextBlock.ForegroundProperty, "MutedBrush");
         searchCard.Children.Add(status);
@@ -166,8 +172,12 @@ public sealed class CandidateWindow : Window
             var query=manualTrack(this);if(query is null || closed)return;
             searchQuery=query;
             // Provider metadata is editable; the live song's binding identity is not.
-            if(libraryTarget is null && playbackTarget is null)target=query;
-            targetLabel.Text=TargetText();
+            if(libraryTarget is null && playbackTarget is null)
+            {
+                target=query;
+                albumExpectation=coordinator.CaptureAlbumOriginalExpectation(target);
+            }
+            targetLabel.Text=TargetText();refreshPreference();
             await SearchAsync(query);
         });
         if(libraryTarget is null)DialogUi.ActionButton(searchActions,UiText.T("恢复自动匹配"),async()=>
@@ -176,6 +186,7 @@ public sealed class CandidateWindow : Window
             var version=++searchVersion;searching=true;ShowCandidates([],UiText.T("正在恢复自动匹配…"));
             await coordinator.RestoreAutoAsync();
             if(closed || version!=searchVersion)return;
+            albumExpectation=target is null?null:coordinator.CaptureAlbumOriginalExpectation(target);
             searching=false;ShowCandidates(coordinator.Candidates,coordinator.LyricsStatus);
         });
 
@@ -208,9 +219,29 @@ public sealed class CandidateWindow : Window
             }
             DialogResult=true;
         }, primary: true);
+        album=DialogUi.ActionButton(actions,UiText.T("应用到整张专辑…"),async()=>
+        {
+            if(closed || searching || target is not {} track || list.SelectedItem is not LyricsCandidate c ||
+                !AlbumSourceInfo.TryFromLyricsCandidate(c,out var source))return;
+            var mode=AlbumSourceUi.Confirm(this,track,AlbumSourceApplyMode.LyricsOnly,AlbumSourceInfo.SupportsTranslation(source),coordinator);
+            if(mode==null || closed || libraryTarget==null && !ConfirmTarget())return;
+            p.IsEnabled=false;
+            try
+            {
+                var token=searchLifetime.Token;
+                if(libraryTarget!=null)await coordinator.ConfirmLibraryManualTargetAsync(libraryTarget,token);
+                await coordinator.ApplyManualLyricsToAlbumAsync(track,c,mode.Value,token,expected:albumExpectation);
+                if(!closed)DialogResult=true;
+            }
+            catch(OperationCanceledException){}
+            catch(Exception e){status.Text=UiText.F($"无法启动整专辑应用：{UiText.Status(e.Message)}");}
+            finally{p.IsEnabled=true;}
+        });
         list.SelectionChanged+=(_,_)=>
         {
             choose.IsEnabled=!searching && list.SelectedItem is LyricsCandidate;
+            album.IsEnabled=choose.IsEnabled && !string.IsNullOrWhiteSpace(target?.Album) &&
+                list.SelectedItem is LyricsCandidate selected && AlbumSourceInfo.TryFromLyricsCandidate(selected,out _);
             if(list.SelectedItem is LyricsCandidate c){var score=target is null?null:MatchRules.Score(target,c);var decision=target is null?null:AutomaticLyricsMatcher.Decide(target,c,list.ItemsSource as IReadOnlyList<LyricsCandidate>);preview.Text=UiText.F($"歌曲信息匹配度 {score?.Score:P0} · {UiText.Status(score?.Reason)}\n")+(decision is null?"":decision.Accepted?UiText.F($"自动检查通过：{UiText.Status(decision.Reason)}\n\n"):UiText.F($"自动未采用：{UiText.Status(decision.Reason)}\n\n"))+string.Join("\n",c.Content.Split('\n').Take(10));}
             else preview.Clear();
         };
@@ -232,9 +263,10 @@ public sealed class CandidateWindow : Window
         ShowCandidates([],"正在搜索…");
         try
         {
+            var source=(filter.SelectedItem as ComboBoxItem)?.Tag as string;
             var result=libraryTarget is not null
-                ?await coordinator.SearchLibraryCandidatesAsync(query,request.Token)
-                :(await coordinator.LookupManualAsync(query,request.Token)??[],coordinator.LyricsStatus);
+                ?await coordinator.SearchLibraryCandidatesAsync(query,target,source,request.Token)
+                :(await coordinator.LookupManualAsync(query,target,source,request.Token)??[],coordinator.LyricsStatus);
             if(closed || version!=searchVersion)return;
             searching=false;ShowCandidates(result.Item1,result.Item2);
         }
@@ -250,7 +282,7 @@ public sealed class CandidateWindow : Window
     }
     void ShowCandidates(IReadOnlyList<LyricsCandidate> candidates,string message)
     {
-        list.ItemsSource=candidates;list.SelectedItem=null;preview.Clear();choose.IsEnabled=false;status.Text=UiText.Status(message);
+        list.ItemsSource=candidates;list.SelectedItem=null;preview.Clear();album.IsEnabled=choose.IsEnabled=false;status.Text=UiText.Status(message);
     }
     sealed class CandidateTextConverter:System.Windows.Data.IValueConverter
     {
@@ -266,6 +298,7 @@ public sealed class CandidateWindow : Window
 public sealed class DiagnosticsWindow : Window
 {
     internal Action<string> CopyText { get; set; } = Clipboard.SetText;
+    internal DiagnosticLogPanel? FilteredLogs { get; private set; }
 
     public DiagnosticsWindow(PlaybackCoordinator c,SettingsStore store,string? hotkeyError,bool embedded=false)
     {
@@ -286,19 +319,18 @@ public sealed class DiagnosticsWindow : Window
         ThemeManager.Bind(logStatus, TextBlock.ForegroundProperty, "MutedBrush");
         void Refresh()
         {
-            var s=c.Snapshot;text.Text=UiText.F($"系统：{Environment.OSVersion}\n来源：{s?.SessionId ?? UiText.T("未发现 Apple Music")}\n会话代次：{s?.Generation} / 曲目修订：{s?.Revision}\n原始位置：{s?.PositionMs} ms\n时间轴更新：{s?.TimelineUtc:O}\n插值位置：{c.Position:F0} ms\n快照年龄：{(s is null?0:System.Diagnostics.Stopwatch.GetElapsedTime(s.MonotonicTicks).TotalMilliseconds):F0} ms\n歌词偏移（文件 / 歌曲 / 全局）：{c.Document?.FileOffsetMs} / {c.Binding?.OffsetMs} / {c.Settings.GlobalOffsetMs} ms\n质量：{c.Quality}\nSeek：{s?.CanSeek}\n快捷键：{UiText.Status(hotkeyError ?? UiText.T("已注册"))}\n数据目录：{store.Root}\n歌词状态：{UiText.Status(c.LyricsStatus)}");
+            var s=c.Snapshot;text.Text=UiText.F($"系统：{Environment.OSVersion}\n来源：{s?.SessionId ?? UiText.T("等待可用播放器")}\n会话代次：{s?.Generation} / 曲目修订：{s?.Revision}\n原始位置：{s?.PositionMs} ms\n时间轴更新：{s?.TimelineUtc:O}\n插值位置：{c.Position:F0} ms\n快照年龄：{(s is null?0:System.Diagnostics.Stopwatch.GetElapsedTime(s.MonotonicTicks).TotalMilliseconds):F0} ms\n歌词偏移（文件 / 歌曲 / 全局）：{c.Document?.FileOffsetMs} / {c.Binding?.OffsetMs} / {c.Settings.GlobalOffsetMs} ms\n质量：{c.Quality}\nSeek：{s?.CanSeek}\n快捷键：{UiText.Status(hotkeyError ?? UiText.T("已注册"))}\n数据目录：{store.Root}\n歌词状态：{UiText.Status(c.LyricsStatus)}");
             var recent = store.Logger.RecentIssues();
             issues.Text = recent.Count == 0 ? UiText.T("暂无错误或告警") : string.Join(Environment.NewLine, recent.Reverse());
+            FilteredLogs?.RefreshFiles();
             string fileName = Path.GetFileName(store.Logger.CurrentLogPath);
             logStatus.Text = store.Logger.VerboseEnabled
                 ? UiText.F($"详细日志已开启 · {fileName}")
                 : UiText.F($"详细日志已关闭 · {fileName}");
         }
         Refresh();
-        var sources=DialogUi.Choice(mediaCard,UiText.T("可用媒体来源（只在明确选择时切换）"),c.Source.SessionIds.ToArray(),c.Source.SelectedId ?? "");
+        mediaCard.Children.Add(new PlayerSessionsPanel(c));
         var mediaActions = DialogUi.ActionRow(mediaCard);
-        DialogUi.ActionButton(mediaActions,UiText.T("使用所选来源"),async()=>{if(sources.SelectedItem is string id){c.Settings.PreferredSession=id;c.SaveSettings();await c.Source.SelectAsync(id);Refresh();}});
-        DialogUi.ActionButton(mediaActions,UiText.T("重新连接"),async()=>{await c.ReconnectAsync();Refresh();});
         DialogUi.ActionButton(mediaActions,UiText.T("刷新诊断"),Refresh);
 
         var logCard = DialogUi.Card(p, UiText.T("日志与排障"));
@@ -366,6 +398,9 @@ public sealed class DiagnosticsWindow : Window
         var heading = DialogUi.AddCardHeading(issuesCard, UiText.T("最近错误与告警"));
         System.Windows.Automation.AutomationProperties.SetLabeledBy(issues, heading);
         issuesCard.Children.Add(issues);
+        var filteredCard = DialogUi.Card(p,UiText.T("日志搜索与脱敏导出"));
+        FilteredLogs = new DiagnosticLogPanel(store.Logger,value=>CopyText(value));
+        filteredCard.Children.Add(FilteredLogs);
     }
 }
 public sealed class LibraryWindow : Window

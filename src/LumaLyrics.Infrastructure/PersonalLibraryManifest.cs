@@ -16,6 +16,8 @@ public sealed class PersonalLibraryManifest
         Tracks.Count(t=>t.LyricState is "Missing" or "NeedsReview"),Tracks.Count(t=>t.CoverPath is not null),
         Tracks.Count(t=>t.CoverPath is not null && Images.Any(i=>i.Path==t.CoverPath && Math.Min(i.Width,i.Height)>=1000)),
         Images.Select(i=>i.Path).Distinct().Count());
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int AlbumStateFileCount=>Files.Count(f=>f.Kind=="album-state");
 }
 public sealed record PersonalLibraryFile(string Path,string Sha256,long Bytes,string Kind);
 public sealed record PersonalLibraryImage(string ImageKey,string Path,int Width,int Height);

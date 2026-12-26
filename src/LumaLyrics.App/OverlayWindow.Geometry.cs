@@ -15,11 +15,12 @@ public partial class OverlayWindow
     static OverlayBounds Box(System.Drawing.Rectangle r)=>new(r.Left,r.Top,r.Width,r.Height);
     void ConstrainPosition(nint address)
     {
-        if(address==0)return;var position=Marshal.PtrToStructure<WindowPosition>(address);
+        if(address==0 || (allowCrossMonitorMove && interactiveMove))return;var position=Marshal.PtrToStructure<WindowPosition>(address);
         if((position.Flags&3)==3)return;
         var current=NativeWindow.Bounds(this);bool noMove=(position.Flags&2)!=0,noSize=(position.Flags&1)!=0;
         var proposed=new System.Drawing.Rectangle(noMove?current.Left:position.X,noMove?current.Top:position.Y,Math.Max(1,noSize?current.Width:position.Width),Math.Max(1,noSize?current.Height:position.Height));
-        var limited=OverlayScreenLayout.Contain(Box(proposed),Box(Screen.FromRectangle(proposed).WorkingArea));
+        var area=monitorMoveArea??Screen.FromRectangle(proposed).WorkingArea;
+        var limited=OverlayScreenLayout.Contain(Box(proposed),Box(area));
         if(limited.Left!=proposed.Left||limited.Top!=proposed.Top){position.Flags&=~2u;position.X=(int)Math.Round(limited.Left);position.Y=(int)Math.Round(limited.Top);}
         if(limited.Width!=proposed.Width||limited.Height!=proposed.Height){position.Flags&=~1u;position.Width=(int)Math.Floor(limited.Width);position.Height=(int)Math.Floor(limited.Height);}
         Marshal.StructureToPtr(position,address,false);
@@ -31,13 +32,13 @@ public partial class OverlayWindow
     }
     internal void EnsureVisibleBounds()
     {
-        if(constraining||closed||nativeSource is null)return;constraining=true;
+        if(constraining||closed||nativeSource is null || (allowCrossMonitorMove && interactiveMove))return;constraining=true;
         try
         {
-            var area=Screen.FromHandle(NativeWindow.Handle(this)).WorkingArea;var dpi=VisualTreeHelper.GetDpi(this);
+            var area=monitorMoveArea??Screen.FromHandle(NativeWindow.Handle(this)).WorkingArea;var dpi=VisualTreeHelper.GetDpi(this);
             double maxWidth=area.Width/dpi.DpiScaleX,maxHeight=area.Height/dpi.DpiScaleY;
             MinWidth=Math.Min(360,maxWidth);MinHeight=Math.Min(90,maxHeight);MaxWidth=maxWidth;MaxHeight=maxHeight;
-            NativeWindow.ClampVisible(this);UpdateToolbarLimits();RefreshPopupPlacement();
+            NativeWindow.PlaceWithin(this,Box(NativeWindow.Bounds(this)),area);UpdateToolbarLimits();RefreshPopupPlacement();
         }
         finally{constraining=false;}
     }
@@ -45,7 +46,7 @@ public partial class OverlayWindow
     {
         EnsureVisibleBounds();var bounds=NativeWindow.Bounds(this);var area=Screen.FromHandle(NativeWindow.Handle(this)).WorkingArea;
         NativeWindow.Place(this,OverlayScreenLayout.CenteredLeft(bounds.Width,Box(area)),bounds.Top);
-        RememberPosition();RefreshPopupPlacement();
+        RememberPosition();CaptureIntentionalMonitorPlacement();RefreshPopupPlacement();
     }
     void CenterClicked(object sender,RoutedEventArgs e){e.Handled=true;CenterHorizontally();}
     void UpdateToolbarLimits()

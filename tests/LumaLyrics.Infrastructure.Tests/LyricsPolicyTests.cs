@@ -39,6 +39,8 @@ public sealed class LyricsPolicyTests:IDisposable
     [InlineData(32)]
     [InlineData(33)]
     [InlineData(34)]
+    [InlineData(35)]
+    [InlineData(36)]
     public void UpgradeInvalidatesOldFailuresOnceAndPreservesManualData(int previousPolicy)
     {
         Seed();
@@ -49,6 +51,70 @@ public sealed class LyricsPolicyTests:IDisposable
         using(var read=new LyricsRepository(Db,true))Assert.False(read.HasFailure(Song));
         using(var repo=new LyricsRepository(Db)){Assert.Equal(1,repo.RequeuedForPolicy);Assert.False(repo.HasFailure(Song));Assert.True(repo.FindReadOnly(Song with{Title="Own manual"})!.Manual);repo.RememberFailure(Song);Assert.True(repo.HasFailure(Song));}
         using(var reopened=new LyricsRepository(Db)){Assert.Equal(0,reopened.RequeuedForPolicy);Assert.True(reopened.HasFailure(Song));}
+    }
+
+    [Fact]
+    public void MislocalizedAlbumRepairUpdatesCachedAndPendingMembersAndPreservesManualRows()
+    {
+        const string source = "android:album:pacific";
+        var cached = new Track("Beach Boys", "ウィーザー", "Pacific Daydream", 231000);
+        var pending = cached with { Title = "Feels Like Summer", DurationMs = 195000 };
+        var locked = cached with { Title = "Manual binding" };
+        var manual = cached with { Title = "Manual row" };
+        var cachedLatin = cached with { Artist = "Weezer" };
+        var pendingLatin = pending with { Artist = "Weezer" };
+        using var repo = new LyricsRepository(Db);
+        repo.SyncLibrary(new(source, 4, [new("cached", cached), new("pending", pending), new("locked", locked),
+            new("manual", manual)], "fixture"));
+        repo.Save(cachedLatin, "[00:04]First\n[01:00]Second\n[02:00]Third", "fixture", manual: false);
+        var binding = repo.Save(locked, "Preserved original", "fixture", manual: true, plain: true);
+        repo.SetOffset(binding.Id, 425);
+        repo.SetLibraryState(new(source, "pending", pending), "Error", "retry");
+        repo.SetLibraryState(new(source, "locked", locked), "Error", "manual binding still exists");
+        repo.SetLibraryState(new(source, "manual", manual), "Manual", "explicit row");
+        Sql("""
+            INSERT INTO LibraryTracks(Source,PersistentId,Title,Artist,Album,Duration,Fingerprint,Active)
+            SELECT Source,'orphan',Title,Artist,Album,Duration,Fingerprint,1 FROM LibraryTracks WHERE PersistentId='cached';
+            """);
+        foreach (var track in new[] { cached, cachedLatin, pending, pendingLatin }) repo.RememberFailure(track);
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM LibrarySyncState"));
+        using (var read = new LyricsRepository(Db, readOnly: true))
+        {
+            Assert.True(read.HasPotentialMislocalizedAlbumTracks());
+            Assert.Throws<InvalidOperationException>(() => read.RepairMislocalizedAlbumTracks());
+        }
+
+        Assert.Equal(2, repo.RepairMislocalizedAlbumTracks([pendingLatin]));
+        Assert.True(repo.IsCurrentLibraryMember(new(source, "cached", cachedLatin)));
+        Assert.True(repo.IsCurrentLibraryMember(new(source, "pending", pendingLatin)));
+        Assert.True(repo.IsCurrentLibraryMember(new(source, "locked", locked)));
+        Assert.True(repo.IsCurrentLibraryMember(new(source, "manual", manual)));
+        Assert.Equal(425, repo.FindReadOnly(locked)?.OffsetMs);
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM LibraryTracks WHERE PersistentId='cached' AND State='Cached' AND LyricsKind='Synced' AND Detail IS NULL AND RetryUtc IS NULL"));
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM LibraryTracks WHERE PersistentId='pending' AND State='Pending' AND LyricsKind='' AND Detail='已校正专辑歌手名，等待重新获取' AND RetryUtc IS NULL"));
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM LibraryTracks WHERE PersistentId='orphan' AND Artist='ウィーザー'"));
+        Assert.Equal(0, Count("SELECT (SELECT COUNT(*) FROM LookupFailures)+(SELECT COUNT(*) FROM LookupFailurePolicy)"));
+        Assert.Equal(0, Count("SELECT COUNT(*) FROM LibrarySyncState"));
+        Assert.Equal(0, repo.RepairMislocalizedAlbumTracks());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MislocalizedAlbumRepairLeavesUncorroboratedOrAmbiguousArtistsUntouched(bool competingArtists)
+    {
+        const string source = "android:album:fixture";
+        var song = new Track("夜の踊り子", "サカナクション", "sakanaction", 304000);
+        using var repo = new LyricsRepository(Db);
+        repo.SyncLibrary(new(source, 1, [new("one", song)], "fixture"));
+        Track[] known = competingArtists
+            ? [song with { Artist = "Artist One" }, song with { Artist = "Artist Two" }]
+            : [song with { Artist = "Sakanaction", DurationMs = 120000 }, song with { Artist = "Sakanaction", Album = "Unrelated" }];
+
+        Assert.True(repo.HasPotentialMislocalizedAlbumTracks());
+        Assert.Equal(0, repo.RepairMislocalizedAlbumTracks(known));
+        Assert.True(repo.IsCurrentLibraryMember(new(source, "one", song)));
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM LibrarySyncState"));
     }
     [Fact]public void AnOldWriterCannotReuseANewPolicyStampWithADifferentExpiry()
     {

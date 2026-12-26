@@ -5,6 +5,8 @@ namespace LumaLyrics.Core;
 public sealed partial class LrcParser : ILyricsParser
 {
     [GeneratedRegex(@"\[(\d{1,4}):(\d{2})(?:\.(?<fraction>\d{1,3})|:(?<fraction>\d{3}))?\]")] private static partial Regex Stamp();
+    [GeneratedRegex(@"(?m)^[ \t]*\[\d{1,4}:[0-5]\d:[6-9]\d\]")] private static partial Regex CentisecondEvidence();
+    [GeneratedRegex(@"^([ \t]*\[\d{1,4}:[0-5]\d):(\d{2}\])")] private static partial Regex CentisecondTag();
     [GeneratedRegex(@"\[offset:([+-]?\d+)\]", RegexOptions.IgnoreCase)] private static partial Regex Offset();
     [GeneratedRegex(@"^\[(ar|ti|al|by|re|ve|length|au):.*\]$", RegexOptions.IgnoreCase)] private static partial Regex Metadata();
     [GeneratedRegex(@"^\[\d{1,4}:\d{2}(?:[.:]\d{1,3})?-\d+\]\s*(?:作词|作詞|作曲|编曲|編曲|制作人|製作人|词|詞|曲|演唱|原唱|监制|監製|混音|录音|錄音|母带|母帶)\s*[:：].*$")]
@@ -16,8 +18,13 @@ public sealed partial class LrcParser : ILyricsParser
         if (forcePlain) return new(raw, [], 0, []);
         var lines = new List<(double Time, string Text, int Order)>(); var warnings = new List<string>();
         double offset = 0; int number = 0;
-        foreach (var line in raw.TrimStart('\uFEFF').Replace("\r", "").Split('\n'))
+        var input = raw.TrimStart('\uFEFF').Replace("\r", "");
+        // An isolated mm:ss:xx could be hh:mm:ss. Require several lines whose
+        // final field cannot be seconds. Never rewrite the stored raw document.
+        bool centiseconds = input.Contains(':') && CentisecondEvidence().Matches(input).Take(3).Count() == 3;
+        foreach (var source in input.Split('\n'))
         {
+            var line = centiseconds ? CentisecondTag().Replace(source, "$1.$2") : source;
             number++; var om = Offset().Match(line);
             if (om.Success) { if (double.TryParse(om.Groups[1].Value, CultureInfo.InvariantCulture, out var v) && Math.Abs(v) <= 3600000) offset = -v; else warnings.Add($"第 {number} 行：无效 offset"); continue; }
             if (Metadata().IsMatch(line.Trim()) || string.IsNullOrWhiteSpace(line)) continue;

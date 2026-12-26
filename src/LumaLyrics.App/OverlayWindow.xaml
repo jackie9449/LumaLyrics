@@ -11,6 +11,25 @@
     <Border Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
    </Grid></ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style x:Key="FloatingOffsetAction" TargetType="Button" BasedOn="{StaticResource FloatingAction}">
+   <Setter Property="Width" Value="Auto"/><Setter Property="MinWidth" Value="34"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="Padding" Value="7,0"/><Setter Property="FontFamily" Value="{DynamicResource OverlayControlFont}"/><Setter Property="FontSize" Value="11"/>
+  </Style>
+  <Style x:Key="FloatingToggleAction" TargetType="ToggleButton">
+   <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="MinHeight" Value="32"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+    <Grid Opacity="{Binding Path=(local:AppMotion.Availability),RelativeSource={RelativeSource TemplatedParent}}">
+     <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0" CornerRadius="{DynamicResource OverlayControlRadius}"/>
+     <Border Background="{DynamicResource HoverBrush}" CornerRadius="{DynamicResource OverlayControlRadius}" Opacity="{Binding Path=(local:AppMotion.Hover),RelativeSource={RelativeSource TemplatedParent}}"/>
+     <Border Background="{DynamicResource PressedBrush}" CornerRadius="{DynamicResource OverlayControlRadius}" Opacity="{Binding Path=(local:AppMotion.Pressed),RelativeSource={RelativeSource TemplatedParent}}"/>
+     <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="{DynamicResource OverlayControlRadius}" Opacity="{Binding Path=(local:AppMotion.Focus),RelativeSource={RelativeSource TemplatedParent}}"/>
+     <Border Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True"><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/><Setter Property="Foreground" Value="{DynamicResource OverlayAccentInkBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
  </Window.Resources>
  <Grid Background="Transparent" MouseLeftButtonDown="DragOverlay">
   <local:OverlaySurface x:Name="LyricSurface"/>
@@ -18,28 +37,13 @@
   <Border x:Name="Toolbar" CornerRadius="{DynamicResource OverlayToolbarRadius}" Background="Transparent" BorderThickness="0" Padding="0" TextElement.FontFamily="{DynamicResource OverlayControlFont}" MouseEnter="ToolbarEntered" MouseLeave="ToolbarLeft">
    <Grid>
     <local:GlassMaterialSurface x:Name="ToolbarMaterial" IsHitTestVisible="False"/>
+   <StackPanel>
    <Grid Margin="10,6">
     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-    <ToggleButton x:Name="ChineseTranslationToggle" Content="{local:Loc Text='译'}" AutomationProperties.Name="{local:Loc Text='悬浮歌词中文译文开关'}" ToolTip="{local:Loc Text='显示中文译文'}" FontSize="13" FontWeight="Medium" Width="32" Height="32" Padding="0" Margin="2" Checked="TranslationToggled" Unchecked="TranslationToggled">
-     <ToggleButton.Style><Style TargetType="ToggleButton">
-      <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="MinHeight" Value="32"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
-       <Grid Opacity="{Binding Path=(local:AppMotion.Availability),RelativeSource={RelativeSource TemplatedParent}}">
-        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0" CornerRadius="{DynamicResource OverlayControlRadius}"/>
-        <Border Background="{DynamicResource HoverBrush}" CornerRadius="{DynamicResource OverlayControlRadius}" Opacity="{Binding Path=(local:AppMotion.Hover),RelativeSource={RelativeSource TemplatedParent}}"/>
-        <Border Background="{DynamicResource PressedBrush}" CornerRadius="{DynamicResource OverlayControlRadius}" Opacity="{Binding Path=(local:AppMotion.Pressed),RelativeSource={RelativeSource TemplatedParent}}"/>
-        <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="{DynamicResource OverlayControlRadius}" Opacity="{Binding Path=(local:AppMotion.Focus),RelativeSource={RelativeSource TemplatedParent}}"/>
-        <Border Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-       </Grid>
-       <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/><Setter Property="Foreground" Value="{DynamicResource OverlayAccentInkBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
-        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
-       </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-     </Style></ToggleButton.Style>
-    </ToggleButton>
+    <ToggleButton x:Name="ChineseTranslationToggle" Style="{StaticResource FloatingToggleAction}" Content="{local:Loc Text='译'}" AutomationProperties.Name="{local:Loc Text='悬浮歌词中文译文开关'}" ToolTip="{local:Loc Text='显示中文译文'}" FontSize="13" FontWeight="Medium" Width="32" Height="32" Padding="0" Margin="2" Checked="TranslationToggled" Unchecked="TranslationToggled"/>
     <Button x:Name="CenterButton" Content="&#xE8E3;" Style="{StaticResource FloatingAction}" ToolTip="{local:Loc Text='仅横向居中，保持纵向位置'}" AutomationProperties.Name="{local:Loc Text='悬浮歌词横向居中'}" Click="CenterClicked"/>
+    <ToggleButton x:Name="OffsetToggle" Style="{StaticResource FloatingToggleAction}" Content="&#xE916;" FontFamily="Segoe MDL2 Assets" FontSize="13" Width="32" Height="32" Padding="0" Margin="2" ToolTip="{local:Loc Text='单曲歌词偏移微调'}" AutomationProperties.Name="{local:Loc Text='悬浮歌词偏移微调'}" Checked="OffsetToggled" Unchecked="OffsetToggled"/>
    </WrapPanel>
    <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
     <Button Content="&#xE790;" ToolTip="{local:Loc Text='调整悬浮外观'}" AutomationProperties.Name="{local:Loc Text='调整悬浮外观'}" Style="{StaticResource FloatingAction}" Click="AppearanceClicked"/>
@@ -69,6 +73,17 @@
     </StackPanel>
    </Border>
    </Grid>
+   <Border x:Name="OffsetPanel" Visibility="Collapsed" Margin="10,0,10,6" Padding="0,4,0,0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
+    <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+     <Button x:Name="OffsetBack500" Style="{StaticResource FloatingOffsetAction}" Content="-0.5s" Tag="-500" ToolTip="{local:Loc Text='提前 0.5 秒'}" AutomationProperties.Name="{local:Loc Text='提前 0.5 秒'}" Click="OffsetStepClicked"/>
+     <Button x:Name="OffsetBack100" Style="{StaticResource FloatingOffsetAction}" Content="-0.1s" Tag="-100" ToolTip="{local:Loc Text='提前 0.1 秒'}" AutomationProperties.Name="{local:Loc Text='提前 0.1 秒'}" Click="OffsetStepClicked"/>
+     <TextBlock x:Name="OffsetReadout" Text="0.0s" Foreground="{DynamicResource TextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0" MinWidth="40" TextAlignment="Center"/>
+     <Button x:Name="OffsetForward100" Style="{StaticResource FloatingOffsetAction}" Content="+0.1s" Tag="100" ToolTip="{local:Loc Text='延后 0.1 秒'}" AutomationProperties.Name="{local:Loc Text='延后 0.1 秒'}" Click="OffsetStepClicked"/>
+     <Button x:Name="OffsetForward500" Style="{StaticResource FloatingOffsetAction}" Content="+0.5s" Tag="500" ToolTip="{local:Loc Text='延后 0.5 秒'}" AutomationProperties.Name="{local:Loc Text='延后 0.5 秒'}" Click="OffsetStepClicked"/>
+     <Button x:Name="OffsetReset" Style="{StaticResource FloatingOffsetAction}" Content="{local:Loc Text='重置'}" Tag="reset" ToolTip="{local:Loc Text='重置单曲偏移'}" AutomationProperties.Name="{local:Loc Text='重置单曲偏移'}" Click="OffsetStepClicked"/>
+    </WrapPanel>
+   </Border>
+   </StackPanel>
    </Grid>
   </Border>
   </Popup>

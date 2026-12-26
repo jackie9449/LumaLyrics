@@ -56,6 +56,37 @@ public class LibraryTests : IDisposable
         await worker.RunAsync(file,default,1);Assert.Equal(1,provider.Requests);await worker.RunAsync(file,default);Assert.Equal(2,provider.Requests);await worker.RunAsync(file,default);Assert.Equal(2,provider.Requests);
         using var repo=new LyricsRepository(db);Assert.Equal(2,repo.GetLibraryProgress().Cached);
     }
+    [Fact]
+    public async Task PrefetchAcceptsExternalSnapshotAndReportsThePersistedLimit()
+    {
+        var first=new Track("Track 1","Artist","Album",180000);
+        var second=first with {Title="Track 2"};
+        var snapshot=new LibrarySnapshot("history",2,[new("1",first),new("2",second)],"");
+        var database=Path.Combine(dir,"lyrics.db");
+        var provider=new Provider();
+        var worker=new LibraryPrefetcher(database,provider,pacing:TimeSpan.Zero);
+        var progress=new List<LibraryProgress>();
+        worker.Progress+=progress.Add;
+
+        await worker.RunAsync(snapshot,default,maximum:1);
+
+        Assert.Equal(1,provider.Requests);
+        Assert.True(progress[0].Running);
+        Assert.Equal(2,progress[0].Pending);
+        var final=progress[^1];
+        Assert.False(final.Running);
+        Assert.Equal(2,final.Total);
+        Assert.Equal(1,final.Cached);
+        Assert.Equal(1,final.Synced);
+        Assert.Equal(1,final.Pending);
+        Assert.Equal(0,final.Errors);
+        Assert.Equal(0,final.Unavailable);
+        Assert.Equal(final,JsonSerializer.Deserialize<LibraryProgress>(File.ReadAllText(LibraryPrefetcher.ProgressPath(database))));
+        using var repository=new LyricsRepository(database);
+        Assert.Single(new[]{first,second}.Select(repository.FindReadOnly).OfType<LyricsBinding>(),
+            binding=>new LrcParser().Parse(binding.Raw).IsSynced);
+    }
+
     [Fact] public async Task ManualLyricsAreNotOverwrittenDuringPrefetch()
     {
         var file=Path.Combine(dir,"Library.musicdb");File.WriteAllBytes(file,Library(1));var db=Path.Combine(dir,"lyrics.db");var track=new Track("Track 1","Artist","Album",180000);
@@ -290,6 +321,27 @@ public class LibraryTests : IDisposable
 
         static HttpResponseMessage RateLimited()
             =>new(HttpStatusCode.TooManyRequests){Headers={RetryAfter=new(TimeSpan.FromMinutes(1))}};
+    }
+
+    [Fact] public async Task AndroidPrefetchDoesNotLetLrclibExactSweepBypassNetEasePriority()
+    {
+        var (path,database)=BatchLibrary(3);
+        var primaryRequests=new ConcurrentQueue<string>();
+        using var provider=new ResilientLyricsProvider(
+            new LrclibProvider(new BatchHandler((uri,_)=>
+            {
+                primaryRequests.Enqueue(QueryValue(uri));
+                return Task.FromResult(ExactOriginal(QueryValue(uri)));
+            }),minimumInterval:TimeSpan.Zero),
+            new TranslationLookup((track,_)=>Task.FromResult<IReadOnlyList<TranslationCandidate>>(
+                [new(31,track,BatchOriginal,"","https://music.163.com/#/song?id=31")])),preferNetEase:true);
+
+        await new LibraryPrefetcher(database,provider).RunAsync(path,default);
+
+        Assert.Empty(primaryRequests);
+        using var repository=new LyricsRepository(database,true);
+        Assert.Equal(3,repository.GetLibraryProgress().Synced);
+        Assert.StartsWith("NetEase #31",repository.FindReadOnly(new("Track 1","Artist","Album",10000))?.Source);
     }
 
     [Fact] public async Task PrefetchWithOneSlotRunsTheCompleteChainForTheFirstRecording()

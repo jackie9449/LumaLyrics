@@ -114,7 +114,7 @@ public partial class MainWindow
             Descendants<Button>(panel).Single(b=>b.Content?.ToString()==UiText.T("准备所选原词与译文")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             checks["acquisition.successClearsVisibleReason"]=await WaitForPreparedRowsAsync(()=>panel.SongList.Items.Cast<LibraryManagedSong>()
                 .Any(row=>row.Track==tracks[1] && row.Status is { Original:LibraryOriginalState.Ready, Reason:null }));
-            var filters=Descendants<ComboBox>(panel).Single();
+            var filters=panel.QuickFilter;
             panel.SelectKeys([]);
             filters.SelectedItem=UiText.T("仅有静态歌词");
             var onlyStatic=panel.SongList.Items.Cast<LibraryManagedSong>().ToArray();

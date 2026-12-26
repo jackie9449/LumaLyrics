@@ -42,6 +42,10 @@ internal static partial class NetEaseRecording
             or "instrumental" or "instrumentalonly" or "puremusic";
     }
 
+    internal static bool HasOnlyCredits(string raw) =>
+        raw.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .All(line => MetadataLine().IsMatch(line) || CreditLine().IsMatch(line));
+
     internal static bool IsCreditsOnlyPlaceholder(string raw)
     {
         var lines = raw.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);

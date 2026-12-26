@@ -17,34 +17,47 @@ public sealed class LyricsLookupResult(IEnumerable<LyricsCandidate> candidates,I
     IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
 }
 
-public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,ITranslationProvider,IDisposable
+public sealed partial class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,ITranslationProvider,IDisposable
 {
     const int EmptyCacheCapacity=2048;
     readonly record struct EmptySources(DateTimeOffset? PrimaryEmptyUntil,DateTimeOffset? SecondaryEmptyUntil);
     Dictionary<(string Fingerprint,long DurationBucket),EmptySources> emptyCache=new();
     readonly ILyricsProvider primary;
+    readonly AsyncLookupFlight<(Track Track, LyricsLookupResult? Exact, bool PreferTranslation, long Epoch),LyricsLookupResult> flights=new();
+    long lookupEpoch;
     readonly ITranslationProvider secondary;
     readonly AppLog? log;
+    public string? PreferredProvider { get; }
     internal bool IsPrimaryRateLimited => primary is LrclibProvider lrclib && lrclib.IsRateLimited;
     internal bool IsSecondaryRateLimited => secondary is NetEaseTranslationProvider netease && netease.IsRateLimited;
-    public ResilientLyricsProvider(ILyricsProvider? primary=null,ITranslationProvider? secondary=null,AppLog? log=null)
+    readonly CommunityTranslationLookup? community;
+    public ResilientLyricsProvider(ILyricsProvider? primary=null,ITranslationProvider? secondary=null,AppLog? log=null,bool preferNetEase=false,
+        CommunityTranslationLookup? community=null)
     {
+        this.community=community;
         this.log=log;
         this.primary=primary??new LrclibProvider(log:log);
         this.secondary=secondary??new NetEaseTranslationProvider(log:log);
+        PreferredProvider=preferNetEase?"NetEase":null;
     }
     public Task<LyricsLookupResult?> LookupExactAsync(Track track,CancellationToken token)=>primary is LrclibProvider lrclib?Probe(lrclib,track,token):Task.FromResult<LyricsLookupResult?>(null);
     static async Task<LyricsLookupResult?> Probe(LrclibProvider source,Track track,CancellationToken token)
     {
         try{return await source.LookupExactAsync(track,token);}
-        catch(Exception e) when(e is LyricsProviderException or HttpRequestException){return null;}
+        catch(Exception e) when(e is LyricsProviderException or HttpRequestException or IOException){return null;}
     }
     Task<IReadOnlyList<TranslationCandidate>> ITranslationProvider.LookupAsync(Track track,CancellationToken token)=>secondary.LookupAsync(track,token);
     public Task<IReadOnlyList<LyricsCandidate>> LookupAsync(Track track,CancellationToken token)=>LookupAsync(track,token,preferTranslation:true);
     public async Task<IReadOnlyList<LyricsCandidate>> LookupAsync(Track track,CancellationToken token,bool preferTranslation=true,bool bypassSessionCache=false)
         =>await CompleteLookupAsync(track,null,token,preferTranslation,bypassSessionCache);
-    public async Task<LyricsLookupResult> CompleteLookupAsync(Track track,LyricsLookupResult? exact,CancellationToken token,
+    public Task<LyricsLookupResult> CompleteLookupAsync(Track track,LyricsLookupResult? exact,CancellationToken token,
         bool preferTranslation=true,bool bypassSessionCache=false)
+        => bypassSessionCache ? CompleteLookupCoreAsync(track,exact,token,preferTranslation,true)
+            : flights.RunAsync((track,exact,preferTranslation,Volatile.Read(ref lookupEpoch)),
+                ct=>CompleteLookupCoreAsync(track,exact,ct,preferTranslation,false),token);
+
+    private async Task<LyricsLookupResult> CompleteLookupCoreAsync(Track track,LyricsLookupResult? exact,CancellationToken token,
+        bool preferTranslation,bool bypassSessionCache)
     {
         long started=Environment.TickCount64;
         track=TrackMetadata.FromAppleSession(track);
@@ -68,8 +81,18 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         IReadOnlyList<TranslationCandidate>? translationCandidates=null;
         var catalogStatus=LyricsCatalogStatus.None;
         AppleLocalizedRelease? verifiedRelease=null;
-        if(!skipPrimary)
+        bool secondaryExpanded=false;
+        bool preferNetEase=PreferredProvider is not null;
+        if(!preferNetEase && await LookupPrimaryAsync() is {} primaryMatch)
         {
+            LyricsLookupDiagnosis.Trace(log,"Lookup","primary",started,track,found,primaryMatch.Candidate);
+            ForgetEmptySources();
+            return new LyricsLookupResult(found,unavailable);
+        }
+
+        async Task<AutomaticLyricsChoice?> LookupPrimaryAsync()
+        {
+            if(skipPrimary)return null;
             try
             {
                 var first=exact is not null && primary is LrclibProvider lrclib
@@ -80,17 +103,13 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
                     primaryUnavailable=true;
                     unavailable.AddRange(status.UnavailableSources);
                 }
-                if(AutomaticLyricsMatcher.Select(track,found) is {Candidate.Instrumental:false} best)
-                {
-                    LyricsLookupDiagnosis.Trace(log,"Lookup","primary",started,track,found,best.Candidate);
-                    ForgetEmptySources();
-                    return new LyricsLookupResult(found,unavailable);
-                }
+                return AutomaticLyricsMatcher.Select(track,found) is {Candidate.Instrumental:false} best?best:null;
             }
-            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException)
+            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or IOException)
             {
                 primaryUnavailable=true;
                 unavailable.Add(Diagnostic("LRCLIB",ex));
+                return null;
             }
         }
         token.ThrowIfCancellationRequested();
@@ -110,14 +129,28 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
                 found.AddRange(translationCandidates.Where(c=>NetEaseTranslationProvider.RecordingMatches(track,c))
                     .Select(c=>c.OriginalCandidateFor(track)));
             }
-            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException)
+            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException or IOException)
             {
                 secondaryUnavailable=true;
                 unavailable.Add(Diagnostic("NetEase",ex));
             }
         }
         token.ThrowIfCancellationRequested();
-        if(reachable==0)throw SourcesUnavailable();
+        if(preferNetEase)
+        {
+            // A verified vocal NetEase result is definitive. Probe LRCLIB only when
+            // the preferred source has no accepted timed original. Instrumentals still
+            // require the usual cross-source vocal-evidence check.
+            if(!HasPreferredVocal() && secondaryReached && AutomaticLyricsSearch.CanExpand(track)
+                && secondary is IAutomaticLyricsSearch source)
+            {
+                ApplyExpansion(false,await ExpandAsync("NetEase",source,found.ToArray()));
+                secondaryExpanded=true;
+            }
+            token.ThrowIfCancellationRequested();
+            if(!HasPreferredVocal())await LookupPrimaryAsync();
+        }
+        if(community is null && reachable==0)throw SourcesUnavailable();
         if(primary is LrclibProvider localizedSource && verifiedRelease?.FindDistinctRecording(track) is {} recording
             && AutomaticLyricsMatcher.Select(track,found) is null)
         {
@@ -144,29 +177,10 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         if(AutomaticLyricsMatcher.Select(track,found) is null && AutomaticLyricsSearch.CanExpand(track))
         {
             var known=found.ToArray();var expansions=new List<(bool Primary,Task<IReadOnlyList<LyricsCandidate>> Search)>();
-            async Task<IReadOnlyList<LyricsCandidate>> ExpandAsync(string name,IAutomaticLyricsSearch source)
-            {
-                try{return await source.SearchAutomaticAsync(track,known,token);}
-                catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException)
-                {return new LyricsLookupResult([],[Diagnostic(name,ex)]);}
-            }
-            if(!skipPrimary && !primaryUnavailable && primary is IAutomaticLyricsSearch first)expansions.Add((true,ExpandAsync("LRCLIB",first)));
-            if(secondaryReached && secondary is IAutomaticLyricsSearch second)expansions.Add((false,ExpandAsync("NetEase",second)));
+            if(!skipPrimary && !primaryUnavailable && primary is IAutomaticLyricsSearch first)expansions.Add((true,ExpandAsync("LRCLIB",first,known)));
+            if(!secondaryExpanded && secondaryReached && secondary is IAutomaticLyricsSearch second)expansions.Add((false,ExpandAsync("NetEase",second,known)));
             var expanded=await Task.WhenAll(expansions.Select(entry=>entry.Search));token.ThrowIfCancellationRequested();
-            for(int i=0;i<expanded.Length;i++)
-            {
-                found.AddRange(expanded[i]);
-                if(expanded[i] is not LyricsLookupResult result)continue;
-                if(!expansions[i].Primary && result.TranslationCandidates is {Count:>0} extra)
-                    translationCandidates=(translationCandidates??[]).Concat(extra).DistinctBy(candidate=>candidate.Id).ToArray();
-                if(result.UnavailableSources.Count>0)
-                {
-                    unavailable.AddRange(result.UnavailableSources);
-                    if(expansions[i].Primary)primaryUnavailable=true;
-                    else secondaryUnavailable=true;
-                }
-                if(result.CatalogStatus>catalogStatus)catalogStatus=result.CatalogStatus;
-            }
+            for(int i=0;i<expanded.Length;i++)ApplyExpansion(expansions[i].Primary,expanded[i]);
         }
         // Keep supplementary vocal candidates in scope before allowing a release-backed instrumental.
         if (!skipPrimary && !primaryUnavailable && !secondaryUnavailable && secondary is NetEaseTranslationProvider releaseSource
@@ -192,17 +206,49 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
                 }
             }
         }
+        if (secondaryReached && secondary is NetEaseTranslationProvider { EnablePersonalLabelLookup: true } labelSource
+            && AutomaticLyricsMatcher.Select(track, found) is null && ExplicitInstrumentalMetadata.TryConfirm(track, found) is null)
+        {
+            try
+            {
+                if (await labelSource.FindPersonalLabelAsync(track, token) is { } related)
+                {
+                    found.Insert(0, related.OriginalCandidate);
+                    translationCandidates = [related, .. translationCandidates ?? []];
+                    catalogStatus = LyricsCatalogStatus.None;
+                }
+            }
+            catch (LyricsProviderException ex)
+            {
+                secondaryUnavailable = true;
+                unavailable.Add(Diagnostic("NetEase", ex));
+            }
+            token.ThrowIfCancellationRequested();
+        }
+        bool qqUnavailable=false;
+        if(community is not null && AutomaticLyricsMatcher.Select(track,found,PreferredProvider) is null
+            && ExplicitInstrumentalMetadata.TryConfirm(track,found) is null)
+        {
+            verifiedRelease??=await OptionalReleaseAsync(track,token);
+            var qq=await community.LookupQqOriginalAsync(track,verifiedRelease,token);
+            token.ThrowIfCancellationRequested();
+            qqUnavailable=qq.UnavailableSources.Count>0;
+            if(qqUnavailable)unavailable.AddRange(qq.UnavailableSources);
+            else reachable++;
+            found.AddRange(qq.Candidates);
+        }
+        if(reachable==0)throw SourcesUnavailable();
         var lookupResult=new LyricsLookupResult(found.DistinctBy(c=>(c.ProviderName,c.Id)),unavailable,translationCandidates,catalogStatus);
-        var selected=AutomaticLyricsMatcher.Select(track,lookupResult);
+        var selected=AutomaticLyricsMatcher.Select(track,lookupResult,PreferredProvider);
         if (log?.VerboseEnabled == true)
-            LyricsLookupDiagnosis.Trace(log,"Lookup","complete",started,track,lookupResult,selected?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,lookupResult));
+            LyricsLookupDiagnosis.Trace(log,"Lookup","complete",started,track,lookupResult,selected?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,lookupResult,PreferredProvider));
         if(selected is not null)ForgetEmptySources();
         else
         {
             // Keep partial suggestions and their source diagnostics available for review.
             if((skipPrimary && secondaryUnavailable || skipSecondary && primaryUnavailable)
                 && lookupResult.Count==0)throw SourcesUnavailable();
-            if(!bypassSessionCache)
+            if(!bypassSessionCache && !qqUnavailable)
             {
                 bool primaryCleanEmpty=!skipPrimary && !primaryUnavailable;
                 bool secondaryCleanEmpty=!skipSecondary && !secondaryUnavailable && verifiedRelease?.FindDistinctRecording(track) is null;
@@ -213,6 +259,29 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
         }
         return lookupResult;
 
+        bool HasPreferredVocal()=>AutomaticLyricsMatcher.Select(track,found,PreferredProvider)
+            is {Candidate:{Instrumental:false,ProviderName:var name}} && name==PreferredProvider;
+
+        async Task<IReadOnlyList<LyricsCandidate>> ExpandAsync(string name,IAutomaticLyricsSearch source,IReadOnlyList<LyricsCandidate> known)
+        {
+            try{return await source.SearchAutomaticAsync(track,known,token);}
+            catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException)
+            {return new LyricsLookupResult([],[Diagnostic(name,ex)]);}
+        }
+        void ApplyExpansion(bool fromPrimary,IReadOnlyList<LyricsCandidate> candidates)
+        {
+            found.AddRange(candidates);
+            if(candidates is not LyricsLookupResult result)return;
+            if(!fromPrimary && result.TranslationCandidates is {Count:>0} extra)
+                translationCandidates=(translationCandidates??[]).Concat(extra).DistinctBy(candidate=>candidate.Id).ToArray();
+            if(result.UnavailableSources.Count>0)
+            {
+                unavailable.AddRange(result.UnavailableSources);
+                if(fromPrimary)primaryUnavailable=true;
+                else secondaryUnavailable=true;
+            }
+            if(result.CatalogStatus>catalogStatus)catalogStatus=result.CatalogStatus;
+        }
         void ForgetEmptySources(){lock(cache)cache.Remove(key);}
         void RememberEmptySource(EmptySources entry)
         {
@@ -231,11 +300,27 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
 
     public void ClearSessionCache()
     {
+        Interlocked.Increment(ref lookupEpoch);
         Interlocked.Exchange(ref emptyCache,new());
         (secondary as NetEaseTranslationProvider)?.ClearSessionCache();
     }
     static string Diagnostic(string source,Exception error)=>error is LyricsProviderException{StatusCode:{ } code}?$"{source}（{code}）":source;
-    public async Task<IReadOnlyList<LyricsCandidate>> SearchManualAsync(Track query,CancellationToken token)
+    async Task<AppleLocalizedRelease?> OptionalReleaseAsync(Track track,CancellationToken token,TimeSpan? budget=null)
+    {
+        if(secondary is not NetEaseTranslationProvider netease)return null;
+        try{return await netease.TryFindVerifiedReleaseAsync(track,token,budget);}
+        catch(Exception ex) when(ex is HttpRequestException or IOException or LyricsProviderException
+            or System.Text.Json.JsonException or OperationCanceledException or TimeoutException)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    public Task<IReadOnlyList<LyricsCandidate>> SearchManualAsync(Track query,CancellationToken token)
+        =>SearchManualAsync(query,null,null,token);
+
+    public async Task<IReadOnlyList<LyricsCandidate>> SearchManualAsync(Track query,Track? currentTrack,string? sourceFilter,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(ManualLyricsSearch.Queries(query).Count==0)return [];
@@ -245,16 +330,47 @@ public sealed class ResilientLyricsProvider:ILyricsProvider,IManualLyricsSearch,
             catch(Exception ex) when(ex is LyricsProviderException or HttpRequestException)
             {return new LyricsLookupResult([], [ManualLyricsSearch.Unavailable(source,ex)]);}
         }
-        async Task<IReadOnlyList<LyricsCandidate>> SecondaryAsync()=>secondary is IManualLyricsSearch search
-            ?await search.SearchManualAsync(query,token):(await secondary.LookupAsync(query,token)).Select(c=>c.OriginalCandidate).ToArray();
-        var tasks=new[]
+        bool Include(string name)=>sourceFilter is null or "all" || sourceFilter==name;
+        var tasks=new List<Task<IReadOnlyList<LyricsCandidate>>>();
+        QueueSearch(query,null);
+        if(currentTrack is not null)
         {
-            CaptureAsync("LRCLIB",()=>primary is IManualLyricsSearch search?search.SearchManualAsync(query,token):primary.LookupAsync(query,token)),
-            CaptureAsync("NetEase",SecondaryAsync)
-        };
+            var local=TrackMetadata.FromAppleSession(currentTrack);
+            if(CatalogRecordingMatch.SameName(query.Title,local.Title) && CatalogRecordingMatch.SameName(query.Artist,local.Artist)
+                && (await OptionalReleaseAsync(local,token,TimeSpan.FromSeconds(10)))?.VerifiedTrackAlias(local) is {} pair)
+                QueueSearch(pair.Alias.Track,new(pair.Display.AlbumId,pair.Display.Id,pair.Display.Track,pair.Alias.Track));
+        }
         var results=await Task.WhenAll(tasks);token.ThrowIfCancellationRequested();
-        return new LyricsLookupResult(ManualLyricsSearch.Candidates(query,results.SelectMany(r=>r)),
+        return new LyricsLookupResult(ManualLyricsSearch.Candidates(query,results.SelectMany(r=>r)
+            .OrderByDescending(c=>c.ProviderName=="QqMusic" && c.CatalogMatch is not null)),
             results.OfType<LyricsLookupResult>().SelectMany(r=>r.UnavailableSources));
+
+        void QueueSearch(Track input,AppleAliasEvidence? alias)
+        {
+            if(Include("LRCLIB"))tasks.Add(CaptureAsync("LRCLIB",()=>primary is IManualLyricsSearch search
+                ?search.SearchManualAsync(input,token):primary.LookupAsync(input,token)));
+            if(Include("NetEase"))tasks.Add(CaptureAsync("NetEase",async ()=>secondary is IManualLyricsSearch search
+                ?await search.SearchManualAsync(input,token):(await secondary.LookupAsync(input,token)).Select(c=>c.OriginalCandidate).ToArray()));
+            if(community is null)return;
+            foreach(var source in new[]{CommunityTranslationSource.QqMusic,CommunityTranslationSource.Amll})
+            {
+                if(!Include(source.ToString()))continue;
+                tasks.Add(CaptureAsync(source.ToString(),async ()=>
+                {
+                    var result=await community.SearchManualOriginalAsync(input,source,token);
+                    return new LyricsLookupResult(result.Candidates.Select(AttachAlias),result.UnavailableSources);
+                }));
+            }
+
+            LyricsCandidate AttachAlias(LyricsCandidate candidate)
+            {
+                if(alias is null || candidate.ProviderName!="QqMusic" ||
+                    !CommunityOriginal.MatchesQqRecording(alias.Localized,candidate.Track))return candidate;
+                var proof=System.Text.Json.JsonSerializer.Deserialize<CommunityOriginal>(candidate.RawJson)!;
+                return candidate with { RawJson=System.Text.Json.JsonSerializer.Serialize(proof with { AppleAlias=alias }),
+                    CatalogMatch=new("QqMusic",candidate.Id,candidate.Track,alias.Published,alias.Localized) };
+            }
+        }
     }
     public void Dispose(){(primary as IDisposable)?.Dispose();(secondary as IDisposable)?.Dispose();}
 }

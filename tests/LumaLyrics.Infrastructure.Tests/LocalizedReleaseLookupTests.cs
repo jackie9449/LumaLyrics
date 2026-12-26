@@ -24,6 +24,80 @@ public sealed class LocalizedReleaseLookupTests
     static readonly Track[] SectionSource=SectionJapanese.Select(track=>track with{Artist="Aki",DurationMs=track.DurationMs+40}).ToArray();
     const string Original="[00:04]静かな窓にひかりが差す\n[01:20]空を見上げて歩き出す\n[02:25]あたらしい風が吹く";
     const string Chinese="[00:04]光照进安静的窗\n[01:20]抬头望着天空启程\n[02:25]一阵新风吹来";
+    static readonly Track[] WeezerPublished = [new("Beach Boys", "Weezer", "Pacific Daydream", 231000),
+        new("Feels Like Summer", "Weezer", "Pacific Daydream", 195000)];
+    static readonly Track[] WeezerLocalized = WeezerPublished.Select(track => track with { Artist = "ウィーザー" }).ToArray();
+
+    [Fact]
+    public async Task KatakanaPlaybackFindsPublishedLrclibArtistAndRoundTripsItsEvidence()
+    {
+        var track = WeezerLocalized[0];
+        var published = WeezerPublished[0];
+        var requests = new List<string>();
+        const long id = 81922;
+        var primary = new LrclibProvider(new Handler((uri, _) =>
+        {
+            string query = Uri.UnescapeDataString(uri.PathAndQuery);
+            requests.Add(query);
+            if (query == "/api/get?track_name=Beach Boys&artist_name=Weezer&album_name=Pacific Daydream&duration=231")
+                return Task.FromResult(Json(new { id, trackName = published.Title, artistName = published.Artist,
+                    albumName = published.Album, duration = 231, syncedLyrics = Original, instrumental = false }));
+            Assert.DoesNotContain("Weezer", query);
+            return Task.FromResult(uri.AbsolutePath == "/api/get" ? new HttpResponseMessage(HttpStatusCode.NotFound) : Json(Array.Empty<object>()));
+        }), minimumInterval: TimeSpan.Zero);
+        var fixture = new Fixture(keywordHit: false) { CatalogPublished = WeezerPublished, CatalogLocalized = WeezerLocalized };
+        using var provider = fixture.Provider(primary: primary);
+
+        var result = await provider.CompleteLookupAsync(track, null, default);
+        var selected = Assert.IsType<AutomaticLyricsChoice>(AutomaticLyricsMatcher.Select(track, result)).Candidate;
+        Assert.Equal(published, selected.Track);
+        Assert.Equal(new CatalogRecordingMatch("LRCLIB", id, published, published, track), selected.CatalogMatch);
+        Assert.Single(requests, query => query.Contains("artist_name=Weezer", StringComparison.Ordinal));
+        using var json = JsonDocument.Parse(selected.RawJson);
+        var restored = LrclibProvider.Parse(json.RootElement);
+        Assert.Equal(selected, restored);
+        Assert.True(restored.CatalogMatch!.Confirms(track, restored));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KatakanaPlaybackConfirmsNetEaseAlbumAndTranslationEvenWithRepeatedPosition(bool repeatedPosition)
+    {
+        var track = WeezerLocalized[0];
+        var fixture = new Fixture(repeatedPosition ? "repeated-position" : "", keywordHit: false)
+        {
+            CatalogPublished = WeezerPublished, CatalogLocalized = WeezerLocalized, CatalogSource = WeezerPublished,
+            RequiresPublishedArtistSearch = true
+        };
+        using var provider = fixture.Provider();
+        var result = await provider.CompleteLookupAsync(track, null, default);
+        var selected = Assert.IsType<AutomaticLyricsChoice>(AutomaticLyricsMatcher.Select(track, result)).Candidate;
+        Assert.Equal(SourceSongId, selected.Id);
+        Assert.Equal(Original, selected.SyncedLyrics);
+        Assert.Equal(new[] { "Pacific Daydream", "Pacific Daydream ウィーザー", "Pacific Daydream Weezer" },
+            fixture.NetEaseRequests.Where(path => path.Contains("type=10", StringComparison.Ordinal))
+                .Select(path => Uri.UnescapeDataString(path.Split('=', 2)[1].Split('&')[0])));
+
+        string root = Path.Combine(Path.GetTempPath(), "Luma-PublishedArtist-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using (var repo = new LyricsRepository(Path.Combine(root, "lyrics.db")))
+                repo.Save(track, selected.Content, selected.SourceLabel, manual: false, providerJson: selected.RawJson);
+            var translated = await new TranslationWorkflow(root, provider).PrepareAsync(track, true, false, default, result.TranslationCandidates);
+            Assert.Equal(TranslationLookupState.Found, translated.Lookup.State);
+            using var translations = new TranslationRepository(root, readOnly: true);
+            var translation = translations.Find(track, new LrcParser().Parse(Original));
+            Assert.NotNull(translation);
+            Assert.Equal("光照进安静的窗", translation.TextAt(0));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, true);
+        }
+    }
 
     [Theory]
     [InlineData("apple-multiple-albums", true, 3)]
@@ -690,6 +764,10 @@ public sealed class LocalizedReleaseLookupTests
         internal bool AppleUnavailable {get;set;}
         internal Func<Uri,HttpResponseMessage?>? AppleOverride {get;set;}
         internal Func<Uri,HttpResponseMessage?>? NetEaseOverride {get;set;}
+        internal Track[] CatalogPublished { get; init; } = Published;
+        internal Track[] CatalogLocalized { get; init; } = Japanese;
+        internal Track[] CatalogSource { get; init; } = Source;
+        internal bool RequiresPublishedArtistSearch { get; init; }
         int Count=>sectionDurations?SectionPublished.Length:multiDisc?MultiPublished.Length:change=="single-different-artist"?1:2;
 
         internal ResilientLyricsProvider Provider(HttpMessageHandler? apple=null,TimeSpan? appleSearchDelay=null,
@@ -716,7 +794,7 @@ public sealed class LocalizedReleaseLookupTests
             bool jp=uri.Query.Contains("country=jp",StringComparison.Ordinal);
             bool lookup=uri.AbsolutePath=="/lookup";
             var tracks=sectionDurations?(jp?SectionJapanese:SectionPublished)
-                :multiDisc?(jp?MultiJapanese:MultiPublished):(jp?Japanese:Published);
+                :multiDisc?(jp?MultiJapanese:MultiPublished):(jp?CatalogLocalized:CatalogPublished);
             if(!jp && lookup && (change is "localized-us-lookup" or "localized-us-lookup-other-disc"))
                 tracks=Published.Select((track,i)=>track with{Album=Japanese[i].Album,Title=i==0?Japanese[i].Title:track.Title}).ToArray();
             if(jp && change=="over-limit-refined")
@@ -776,13 +854,21 @@ public sealed class LocalizedReleaseLookupTests
                 return Json(new{code=200,uncollected=lyric.Length==0,lrc=new{lyric},tlyric=new{lyric=Chinese}});
             if(uri.Query.Contains("type=10",StringComparison.Ordinal))
             {
+                var input=Uri.UnescapeDataString(uri.Query);
+                if (RequiresPublishedArtistSearch)
+                {
+                    bool bare = input.StartsWith("?s=" + CatalogLocalized[0].Album + "&", StringComparison.Ordinal);
+                    bool publishedArtist = input.StartsWith("?s=" + CatalogLocalized[0].Album + " " + CatalogPublished[0].Artist + "&",
+                        StringComparison.Ordinal);
+                    object[] matches = bare || publishedArtist ? [Album(SourceAlbumId)] : [];
+                    return Json(new { code = 200, result = new { albumCount = bare ? 100 : matches.Length, albums = matches } });
+                }
                 object[] albums=change switch
                 {
                     "ambiguous"=>[Album(SourceAlbumId),Album(SourceAlbumId+1)],
                     "over-limit-refined"=>[Album(SourceAlbumId+1,publishTime:1700000000000),Album(SourceAlbumId)],
                     _=>[Album(SourceAlbumId)]
                 };
-                var input=Uri.UnescapeDataString(uri.Query);
                 int albumCount=change=="over-limit-refined"
                     || (change=="common-title" && !input.Contains(Japanese[0].Artist,StringComparison.Ordinal))?100:albums.Length;
                 return Json(new{code=200,result=new{albumCount,albums}});
@@ -793,14 +879,15 @@ public sealed class LocalizedReleaseLookupTests
 
         object Album(long id,IReadOnlyList<object>? songs=null,long publishTime=1630713600000)=>new
         {
-            id,name=change=="wrong-source-album"?"Fixture Wrong Release":Japanese[0].Album,
-            artist=new{name=change=="album-artist"?"Miscredited group":Japanese[0].Artist},
+            id,name=change=="wrong-source-album"?"Fixture Wrong Release":CatalogLocalized[0].Album,
+            artist=new{name=change=="album-artist"?"Miscredited group":RequiresPublishedArtistSearch?CatalogPublished[0].Artist:CatalogLocalized[0].Artist},
             size=Count,publishTime=change=="other-issue-date"?1700000000000:publishTime+issueShift*86400000L,songs
         };
 
         object Song(int i,long albumId,bool detail)
         {
-            var track=change=="ordinary"?Published[i]:Source[i];
+            var track=change=="ordinary"?Published[i]:CatalogSource[i];
+            bool repeatedPosition=detail && change=="repeated-position";
             if(detail)
             {
                 if(change=="version")track=track with{Title=track.Title+" (Ballade Version)"};
@@ -814,7 +901,8 @@ public sealed class LocalizedReleaseLookupTests
                 id=SourceSongId+(albumId-SourceAlbumId)*10+i,name=track.Title,
                 artists=track.Artist.Split(" & ").Select(name=>new{name}),duration=track.DurationMs,
                 album=new{id=detail && change=="album-id"?albumId+100:albumId,name=track.Album},
-                disc="1",position=detail && change=="positions"?1:i+1
+                disc=repeatedPosition?(object)1:"1",position=repeatedPosition?3:detail && change=="positions"?1:i+1,
+                no=repeatedPosition?(int?)(i+1):null
             };
         }
     }

@@ -6,8 +6,15 @@ namespace LumaLyrics.App;
 
 public sealed partial class PlaybackCoordinator
 {
-    Task<IReadOnlyList<LyricsCandidate>> ReadManualCandidatesAsync(Track track,CancellationToken token)
-        =>manualProvider is IManualLyricsSearch search?search.SearchManualAsync(track,token):manualProvider.LookupAsync(track,token);
+    static async Task<IReadOnlyList<LyricsCandidate>> ReadManualCandidatesAsync(ILyricsProvider source,Track query,
+        Track? currentTrack,string? sourceFilter,CancellationToken token)
+    {
+        if(source is ResilientLyricsProvider resilient)
+            return await resilient.SearchManualAsync(query,currentTrack,sourceFilter,token);
+        var result=source is IManualLyricsSearch search ? await search.SearchManualAsync(query,token) : await source.LookupAsync(query,token);
+        return sourceFilter is null or "all" ? result : new LyricsLookupResult(
+            result.Where(c=>c.ProviderName==sourceFilter),(result as LyricsLookupResult)?.UnavailableSources);
+    }
 
     static string ManualCandidateStatus(IReadOnlyList<LyricsCandidate> results)
     {
@@ -20,13 +27,17 @@ public sealed partial class PlaybackCoordinator
         return status;
     }
 
-    internal async Task<(IReadOnlyList<LyricsCandidate> Candidates,string Status)> SearchLibraryCandidatesAsync(Track query,CancellationToken cancellationToken)
+    internal Task<(IReadOnlyList<LyricsCandidate> Candidates,string Status)> SearchLibraryCandidatesAsync(Track query,CancellationToken cancellationToken)
+        =>SearchLibraryCandidatesAsync(query,query,null,cancellationToken);
+
+    internal async Task<(IReadOnlyList<LyricsCandidate> Candidates,string Status)> SearchLibraryCandidatesAsync(Track query,Track? currentTrack,string? sourceFilter,CancellationToken cancellationToken)
     {
         if(!Settings.OnlineLookup)return ([],"请先在设置中开启联网查词。");
         using var request=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,lifetime.Token);
         try
         {
-            var candidates=await ReadManualCandidatesAsync(query,request.Token);
+            using var foreground=EnterForegroundLookup();
+            var candidates=await TrackWork(ReadManualCandidatesAsync(manualProvider,query,currentTrack,sourceFilter,request.Token));
             request.Token.ThrowIfCancellationRequested();
             return Settings.OnlineLookup?(candidates,ManualCandidateStatus(candidates)):([],"请先在设置中开启联网查词。");
         }
@@ -39,9 +50,9 @@ public sealed partial class PlaybackCoordinator
 
     internal void SelectLibraryCandidate(LibraryPreparationTarget target,LyricsCandidate candidate)
     {
-        var binding=repository.Save(target.Track,candidate.Content,candidate.SourceLabel,true,candidate.Instrumental,
+        var binding=SaveIndividual(target.Track,()=>repository.Save(target.Track,candidate.Content,candidate.SourceLabel,true,candidate.Instrumental,
             plain:!candidate.Instrumental && string.IsNullOrWhiteSpace(candidate.SyncedLyrics),
-            providerJson:candidate.RawJson,expectedLibrary:Member(target),expectedBindingId:target.BindingId);
+            providerJson:candidate.RawJson,expectedLibrary:Member(target),expectedBindingId:target.BindingId));
         ApplyLibraryOriginal(target,binding);
     }
 
@@ -49,7 +60,8 @@ public sealed partial class PlaybackCoordinator
 
     internal void MarkLibraryInstrumentalBatch(IReadOnlyList<LibraryPreparationTarget> targets)
     {
-        var saved=repository.SaveManualInstrumentalBatch(targets.Select(t=>(Member(t),t.BindingId)).ToArray());
+        var saved=albumOps.RunIndividualSync(()=>repository.SaveManualInstrumentalBatch(targets.Select(t=>(Member(t),t.BindingId)).ToArray()),
+            rows=>rows.Select(row=>new OverrideRecord(row.Member.Track,true)).ToArray());
         ApplyLibraryOriginals(saved.Select(item=>(item.Member.Track,item.Binding)));
     }
 
@@ -68,9 +80,10 @@ public sealed partial class PlaybackCoordinator
             {
                 if(!SameRecording(current.Track,track) || latest is not null && !SameRecording(latest.Track,track))continue;
                 lookup?.Cancel();
-                requests.Next();
-                foregroundLookupActive=false;
+                NextRequest();
+                CancelPlaybackTranslation();
                 Apply(binding);
+                ScheduleCurrentTranslation();
                 return;
             }
         }

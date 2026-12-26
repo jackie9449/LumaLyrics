@@ -13,15 +13,44 @@ public sealed class MusicPlaybackConfirmationTests
 
     [Fact] public async Task KeepsWaitingForTheSameInFlightReadAfterItsSoftTimeout()
     {
-        int calls=0;var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var pending=new TaskCompletionSource<PlaybackSnapshot?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var wait=MusicPlaybackConfirmation.WaitAsync(_=>{calls++;entered.TrySetResult();return pending.Task;},Match,issued,CancellationToken.None,fast);
-        await entered.Task;await Task.Delay(60);Assert.False(wait.IsCompleted);Assert.Equal(1,calls);
-        pending.SetResult(Snapshot());Assert.True(await wait);Assert.Equal(1,calls);
+        int calls=0;
+        var pending=new TaskCompletionSource<PlaybackSnapshot?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var context=new DeferredContinuationContext();
+        var previous=SynchronizationContext.Current;
+        Task<bool> wait;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+            wait=MusicPlaybackConfirmation.WaitAsync(_=>{calls++;return pending.Task;},Match,issued,CancellationToken.None,
+                fast with{ReadTimeout=TimeSpan.FromMilliseconds(100)});
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+
+        // Complete the probe after the soft timeout, before its continuation handles the timeout.
+        var resume=await context.Posted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(wait.IsCompleted);
+        Assert.Equal(1,calls);
+        pending.SetResult(Snapshot());
+        resume();
+
+        Assert.True(await wait);
+        Assert.Equal(1,calls);
+    }
+
+    private sealed class DeferredContinuationContext : SynchronizationContext
+    {
+        public TaskCompletionSource<Action> Posted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Post(SendOrPostCallback callback, object? state) => Posted.SetResult(() => callback(state));
     }
     [Fact] public async Task RetriesTransientTimeoutsAndDoesNotReissueAPlaybackCommand()
     {
         int reads=0;
-        Task<PlaybackSnapshot?> Probe(CancellationToken token){if(++reads<=2)throw new TimeoutException("temporary native read delay");return Task.FromResult<PlaybackSnapshot?>(Snapshot());}
+        Task<PlaybackSnapshot?> Probe(CancellationToken token)
+        {
+            if(++reads==1)throw new TimeoutException("temporary native read delay");
+            if(reads==2)return Task.FromException<PlaybackSnapshot?>(new TimeoutException("native read timed out"));
+            return Task.FromResult<PlaybackSnapshot?>(Snapshot());
+        }
         Assert.True(await MusicPlaybackConfirmation.WaitAsync(Probe,Match,issued,CancellationToken.None,fast));Assert.Equal(3,reads);
     }
     [Theory] [InlineData("stale")] [InlineData("other-recording")] [InlineData("paused")] [InlineData("other-player")] [InlineData("missing")]

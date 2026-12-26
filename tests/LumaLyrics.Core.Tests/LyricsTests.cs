@@ -33,6 +33,17 @@ public class LyricsTests
         Assert.Equal(new[] { "A", "A", "" }, document.Groups.Select(group => group.Text));
         Assert.Single(document.Warnings);
     }
+    [Fact]
+    public void RepeatedCentisecondEvidenceDisambiguatesColonTagsWithoutChangingRaw()
+    {
+        const string raw = "[00:00.00]作词：甲\n[00:32:57]A\n[00:41:65]B\n[00:55:99]C\n[01:00:60]D\n[01:02:03]E";
+        var document = new LrcParser().Parse(raw);
+        Assert.Equal(raw, document.Raw);
+        Assert.Empty(document.Warnings);
+        Assert.Equal(new double[] { 0, 32570, 41650, 55990, 60600, 62030 }, document.Groups.Select(g => g.TimeMs));
+        Assert.Empty(new LrcParser().Parse("[00:32:57]A\n[00:41:65]B\n[00:55:99]C").Groups);
+    }
+
     [Fact] public void ParsesFractionsMultistampsSortingAndBilingualGroups()
     {
         var d=new LrcParser().Parse("[01:02.3]third\n[00:01.20][00:02.123]first\n[00:01.20]第二行\n[62:00]long\n[00:03]");

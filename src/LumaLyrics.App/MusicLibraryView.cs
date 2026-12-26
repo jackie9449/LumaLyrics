@@ -32,7 +32,9 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
     readonly Button toggleButton;
     CancellationTokenSource? loading,playing;
     ListCollectionView? view;
-    string[] terms=[];
+    NormalizedLibrarySearchIndex<MusicRow>? songSearch;
+    string? appliedSongQuery,appliedSongAlbum;
+    int appliedSongSort=-1;
     bool loaded,disposed;
     string lastTrack="";
     internal ListBox SongList=>songs;
@@ -57,10 +59,10 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
         var body=new Grid();AppMotion.SetRevealOnChange(body,true);Grid.SetRow(body,2);root.Children.Add(body);
         VirtualizingPanel.SetIsVirtualizing(songs,true);VirtualizingPanel.SetVirtualizationMode(songs,VirtualizationMode.Recycling);VirtualizingPanel.SetScrollUnit(songs,ScrollUnit.Pixel);ScrollViewer.SetCanContentScroll(songs,true);ScrollViewer.SetHorizontalScrollBarVisibility(songs,ScrollBarVisibility.Disabled);
         songs.ItemsPanel=new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));songs.ItemTemplate=RowTemplate();
-        AutomationProperties.SetName(songs,UiText.T("音乐库歌曲"));songs.SelectionChanged+=(_,_)=>playSelected.IsEnabled=songs.SelectedItem is MusicRow{Song.CanPlay:true};
+        AutomationProperties.SetName(songs,UiText.T("音乐库歌曲"));songs.SelectionChanged+=(_,_)=>playSelected.IsEnabled=NativePlaybackAvailable&&songs.SelectedItem is MusicRow{Song.CanPlay:true};
         songs.MouseDoubleClick+=(_,e)=>{if(!IsSongAction(e.OriginalSource as DependencyObject) && FindRow(e.OriginalSource as DependencyObject) is { } row)BeginPlay(row);};songs.PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Enter && !IsSongAction(e.OriginalSource as DependencyObject) && songs.SelectedItem is MusicRow row){e.Handled=true;BeginPlay(row);}};
         body.Children.Add(songs);empty.VerticalAlignment=VerticalAlignment.Center;empty.Margin=new(24);ThemeManager.Bind(empty,TextBlock.ForegroundProperty,"MutedBrush");body.Children.Add(empty);
-        SetupAlbumNavigation(heading,manageButton,body);
+        SetupAlbumNavigation(heading,manageButton,body);SetupNativeNotice();
         SetupQueueNavigation(root,heading,filters,body);
         SetupPlaylistNavigation(heading,body);
         var footer=new Grid{Margin=new(0,16,0,0)};Grid.SetRow(footer,3);root.Children.Add(footer);footer.RowDefinitions.Add(new(){Height=GridLength.Auto});footer.RowDefinitions.Add(new(){Height=GridLength.Auto});footer.ColumnDefinitions.Add(new());footer.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -82,11 +84,11 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
 
         var playButton=new FrameworkElementFactory(typeof(Button));playButton.SetValue(ContentControl.ContentProperty,"\uE768");
         playButton.SetResourceReference(ContentControl.ContentTemplateProperty,"SmallTransportIconTemplate");
-        playButton.SetValue(WidthProperty,40d);playButton.SetValue(HeightProperty,40d);playButton.SetValue(Control.PaddingProperty,new Thickness(0));playButton.SetValue(MarginProperty,new Thickness(8,0,0,0));playButton.SetValue(DockPanel.DockProperty,Dock.Right);playButton.SetBinding(IsEnabledProperty,new Binding("Song.CanPlay"));playButton.SetValue(ToolTipProperty,UiText.T("播放这首歌"));playButton.AddHandler(Button.ClickEvent,new RoutedEventHandler((_,e)=>{e.Handled=true;if((e.Source as FrameworkElement)?.DataContext is MusicRow item)BeginPlay(item);}));row.AppendChild(playButton);
+        playButton.SetValue(WidthProperty,40d);playButton.SetValue(HeightProperty,40d);playButton.SetValue(Control.PaddingProperty,new Thickness(0));playButton.SetValue(MarginProperty,new Thickness(8,0,0,0));playButton.SetValue(DockPanel.DockProperty,Dock.Right);playButton.SetBinding(IsEnabledProperty,NativeActionBinding("Song.CanPlay",this));playButton.SetValue(ToolTipProperty,UiText.T("播放这首歌"));playButton.AddHandler(Button.ClickEvent,new RoutedEventHandler((_,e)=>{e.Handled=true;if((e.Source as FrameworkElement)?.DataContext is MusicRow item)BeginPlay(item);}));row.AppendChild(playButton);
         playButton.SetBinding(AutomationProperties.NameProperty,new Binding("Song.Title"){StringFormat=UiText.T("播放 · {0}")});
         if(insertNext is not null)
         {
-            var insertButton=new FrameworkElementFactory(typeof(Button));insertButton.SetValue(ContentControl.ContentProperty,UiText.T("插播"));insertButton.SetValue(MinWidthProperty,56d);insertButton.SetValue(HeightProperty,36d);insertButton.SetValue(Control.PaddingProperty,new Thickness(6,0,6,0));insertButton.SetValue(MarginProperty,new Thickness(8,0,0,0));insertButton.SetValue(DockPanel.DockProperty,Dock.Right);insertButton.SetBinding(IsEnabledProperty,new Binding("Song.CanPlay"));insertButton.SetValue(ToolTipProperty,UiText.T("在当前歌曲结束后播放"));insertButton.SetBinding(AutomationProperties.NameProperty,new Binding("Song.Title"){StringFormat=UiText.T("插播 · {0}")});
+            var insertButton=new FrameworkElementFactory(typeof(Button));insertButton.SetValue(ContentControl.ContentProperty,UiText.T("插播"));insertButton.SetValue(MinWidthProperty,56d);insertButton.SetValue(HeightProperty,36d);insertButton.SetValue(Control.PaddingProperty,new Thickness(6,0,6,0));insertButton.SetValue(MarginProperty,new Thickness(8,0,0,0));insertButton.SetValue(DockPanel.DockProperty,Dock.Right);insertButton.SetBinding(IsEnabledProperty,NativeActionBinding("Song.CanPlay",this));insertButton.SetValue(ToolTipProperty,UiText.T("在当前歌曲结束后播放"));insertButton.SetBinding(AutomationProperties.NameProperty,new Binding("Song.Title"){StringFormat=UiText.T("插播 · {0}")});
             insertButton.AddHandler(Button.ClickEvent,new RoutedEventHandler((_,e)=>{e.Handled=true;if((e.Source as FrameworkElement)?.DataContext is MusicRow item)BeginInsert(item);}));
             insertButton.AddHandler(Keyboard.PreviewKeyDownEvent,new KeyEventHandler((_,e)=>{if(e.Key==Key.Enter){e.Handled=true;if((e.Source as FrameworkElement)?.DataContext is MusicRow item)BeginInsert(item);}}));row.AppendChild(insertButton);
         }
@@ -111,8 +113,19 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
         {
             var result=await load(token);token.ThrowIfCancellationRequested();if(disposed)return;
             if(result.Unavailable && loaded){if(!preserveContext)status.Text=UiText.Status(result.Message);return;}
+            // Plain metadata/rows can be prepared off the Dispatcher. Generation
+            // cancellation is checked before any visible catalog replacement.
+            var prepared=await Task.Run(()=>
+            {
+                var entries=result.Songs.Select(s=>{token.ThrowIfCancellationRequested();return new MusicRow(s,thumbnails);}).ToList();
+                var index=new NormalizedLibrarySearchIndex<MusicRow>(entries,r=>[r.SearchText],alreadyNormalized:true,token:token);
+                var groups=MusicLibraryAlbums.Group(result.Songs);
+                var albumIndex=new NormalizedLibrarySearchIndex<MusicAlbum>(groups,a=>[a.Title+" "+a.Artist+" "+string.Join(" ",a.Songs.Select(s=>s.Title+" "+s.Artist))],token:token);
+                var playlistIndex=result.PlaylistsUnavailable?null:new NormalizedLibrarySearchIndex<MusicPlaylist>(result.Playlists,p=>new[]{p.Name}.Concat(p.Songs.Select(s=>s.Title+" "+s.Artist+" "+s.Album)),token:token);
+                token.ThrowIfCancellationRequested();return (entries,index,groups,albumIndex,playlistIndex);
+            },token);token.ThrowIfCancellationRequested();if(disposed)return;
             var context=preserveContext?CaptureArtworkContext():null;
-            thumbnails.Clear();albumCovers.Clear();queuePanel.SetLibrary(result.Songs);lastTrack="";var rows=result.Songs.Select(s=>new MusicRow(s,thumbnails)).ToList();view=new ListCollectionView(rows){Culture=System.Globalization.CultureInfo.CurrentCulture};songs.ItemsSource=view;RefreshAlbumGroups(result.Songs);RefreshPlaylists(result);loaded=true;Filter();
+            thumbnails.Clear();albumCovers.Clear();queuePanel.SetLibrary(result.Songs);lastTrack="";songSearch=prepared.index;appliedSongQuery=null;view=new ListCollectionView(prepared.entries){Culture=System.Globalization.CultureInfo.CurrentCulture};songs.ItemsSource=view;RefreshAlbumGroups(prepared.groups,prepared.albumIndex,result.Songs.Count);RefreshPlaylists(result,prepared.playlistIndex);loaded=true;Filter();
             SetNowPlaying(nowPlayingTrack,nowPlaying);
             artworkLoadedRevision=revision;applied=true;
             if(context is not null)await RestoreArtworkContextAsync(context);
@@ -124,15 +137,25 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
     }
     void Filter()
     {
-        if(view is null)return;terms=search.Text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Select(MatchRules.Normalize).Where(s=>s.Length>0).ToArray();
+        if(view is null || songSearch is null)return;
         UpdateAlbumSurface();UpdateQueueSurface();UpdatePlaylistSurface();if(showingQueue)return;if(showingPlaylists){FilterPlaylists();return;}if(showAlbumShelf){FilterAlbums();return;}
-        using(view.DeferRefresh())
+        string query=search.Text;string? album=selectedAlbum?.Key;int ordering=sort.SelectedIndex;
+        if(appliedSongQuery!=query || appliedSongAlbum!=album || appliedSongSort!=ordering)
         {
-            view.Filter=item=>item is MusicRow row && (albumSongKeys is null || albumSongKeys.Contains(row.Song.Key)) && terms.All(t=>row.SearchText.Contains(t,StringComparison.Ordinal));view.SortDescriptions.Clear();
-            view.SortDescriptions.Add(new(sort.SelectedIndex switch{1=>nameof(MusicRow.Artist),2=>nameof(MusicRow.Album),_=>nameof(MusicRow.Title)},ListSortDirection.Ascending));
-            if(sort.SelectedIndex!=0)view.SortDescriptions.Add(new(nameof(MusicRow.Title),ListSortDirection.Ascending));
+            var result=songSearch.Find(query);var matched=result.Count==songSearch.Count?null:result.ToHashSet(ReferenceEqualityComparer.Instance);var scope=albumSongKeys;
+            using(view.DeferRefresh())
+            {
+                view.Filter=item=>item is MusicRow row && (matched is null || matched.Contains(row)) && (scope is null || scope.Contains(row.Song.Key));
+                if(appliedSongQuery is null || appliedSongSort!=ordering)
+                {
+                    view.SortDescriptions.Clear();
+                    view.SortDescriptions.Add(new(ordering switch{1=>nameof(MusicRow.Artist),2=>nameof(MusicRow.Album),_=>nameof(MusicRow.Title)},ListSortDirection.Ascending));
+                    if(ordering!=0)view.SortDescriptions.Add(new(nameof(MusicRow.Title),ListSortDirection.Ascending));
+                }
+            }
+            appliedSongQuery=query;appliedSongAlbum=album;appliedSongSort=ordering;
         }
-        int total=selectedAlbum?.Songs.Count??view.SourceCollection.Cast<object>().Count();count.Text=UiText.F($"{view.Count:N0} / {total:N0} 首歌曲");
+        int total=selectedAlbum?.Songs.Count??songSearch.Count;count.Text=UiText.F($"{view.Count:N0} / {total:N0} 首歌曲");
         empty.Text=total==0?UiText.T("音乐库还在等第一首歌。\n打开 Apple Music 完成同步，或在缓存管理中选择资料库。"):UiText.T("没有找到匹配的歌曲\n试试歌曲名、艺人或专辑。");empty.Visibility=view.Count==0?Visibility.Visible:Visibility.Collapsed;
     }
     void BeginPlay(MusicRow row){ActivePlayback=PlayAsync(row);}
@@ -149,6 +172,7 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
     }
     async Task RequestPlaybackAsync(string message,Func<CancellationToken,Task<LibraryPlayResult>> action)
     {
+        if(!RequireNativePlayback())return;
         queuePanel.CancelPlayback();playing?.Cancel();playing?.Dispose();playing=new();var token=playing.Token;var request=requests.Next();status.Text=message;
         try{var result=await action(token);if(!disposed && requests.IsCurrent(request)){status.Text=UiText.Status(result.Message);if(result.Confirmed && result.ActivateWindow)activate();RefreshVisibleQueue();}}
         catch(OperationCanceledException){}
@@ -156,10 +180,11 @@ internal sealed partial class MusicLibraryView:UserControl,IDisposable
     }
     internal void SetNowPlaying(Track? track,bool isPlaying=false)
     {
+        bool native=RefreshNativePlaybackAvailability();
         nowPlayingTrack=track;nowPlaying=isPlaying;
         toggleButton.Content=isPlaying?"\uE769":"\uE768";
         string key=track?.Fingerprint??"";if(key==lastTrack || view is null)return;lastTrack=key;RefreshVisibleQueue();
-        foreach(MusicRow row in view.SourceCollection)row.NowPlaying=track is not null && MusicLibraryPlayback.IsRequestedRecording(row.Song.Track,track);
+        foreach(MusicRow row in view.SourceCollection)row.NowPlaying=native && track is not null && MusicLibraryPlayback.IsRequestedRecording(row.Song.Track,track);
     }
     public void Dispose(){if(disposed)return;disposed=true;debounce.Stop();artworkRefresh.Stop();loading?.Cancel();playing?.Cancel();loading?.Dispose();playing?.Dispose();DisposeQueue();thumbnails.Clear();albumCovers.Clear();}
     internal sealed class MusicRow(MusicLibrarySong song,ThumbnailCache cache):INotifyPropertyChanged

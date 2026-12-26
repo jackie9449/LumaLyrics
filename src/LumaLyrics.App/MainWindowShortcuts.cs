@@ -45,7 +45,7 @@ public partial class MainWindow
             await coordinator.Source.RefreshAsync();var current=coordinator.Source.Latest;
             if(current is null)return;
             string command=action switch{ShortcutAction.PlayPause=>current.Status==PlayState.Playing?"pause":"play",ShortcutAction.Previous=>"previous",ShortcutAction.Next=>"next",_=>""};
-            if(command.Length>0 && !await coordinator.Source.ControlAsync(command))vm.Status=UiText.T("播放器未接受此操作。");
+            if(command.Length>0 && !await coordinator.Source.ControlAsync(command,expected:current))vm.Status=UiText.T("播放器未接受此操作。");
         }
         catch(Exception ex){store.Logger.Warn("Hotkeys","Could not perform playback shortcut",ex);vm.Status=UiText.T("播放器未接受此操作。");}
         finally{shortcutPlaybackPending=false;}

@@ -31,6 +31,7 @@ public sealed record OverlayAppearance
     public bool AdaptiveContrast { get; init; }
     public bool Transparent { get; init; }
     public bool SystemBlur { get; init; } = true;
+    public bool LiquidRefraction { get; init; }
     public bool Border { get; init; } = true;
     public bool Animations { get; init; } = true;
     public double TransitionMs { get; init; } = 220;
@@ -74,7 +75,7 @@ public sealed record OverlayAppearance
         FontSize=s.OverlayFontSize,Opacity=s.OverlayBackgroundOpacity,Width=s.OverlayWidth,Radius=s.OverlayCornerRadius,CornerRatio=s.OverlayCornerRatio,Padding=s.OverlayPadding,
         LineGap=s.OverlayLineGap,NextScale=s.OverlayNextScale,NextOpacity=s.OverlayNextOpacity,ShadowStrength=s.OverlayShadowStrength,
         GlassIntensity=s.OverlayGlassIntensity,TwoLines=s.OverlayTwoLines,Shadow=s.OverlayShadow,
-        Transparent=s.OverlayTransparent || s.OverlayPreset=="极简透明",SystemBlur=s.OverlaySystemBlur,Border=s.OverlayBorder,Animations=s.OverlayAnimations,TransitionMs=s.OverlayTransitionMs,AdaptiveContrast=s.OverlayAdaptiveContrast
+        Transparent=s.OverlayTransparent || s.OverlayPreset=="极简透明",SystemBlur=s.OverlaySystemBlur,LiquidRefraction=s.OverlayLiquidRefraction,Border=s.OverlayBorder,Animations=s.OverlayAnimations,TransitionMs=s.OverlayTransitionMs,AdaptiveContrast=s.OverlayAdaptiveContrast
     }.Normalize();
     public void Apply(AppSettings s)
     {
@@ -83,7 +84,7 @@ public sealed record OverlayAppearance
         s.OverlayFontSize=a.FontSize;s.OverlayBackgroundOpacity=a.Opacity;s.OverlayWidth=a.Width;s.OverlayCornerRadius=a.Radius;s.OverlayCornerRatio=a.CornerRatio;s.OverlayPadding=a.Padding;
         s.OverlayLineGap=a.LineGap;s.OverlayNextScale=a.NextScale;s.OverlayNextOpacity=a.NextOpacity;s.OverlayShadowStrength=a.ShadowStrength;
         s.OverlayGlassIntensity=a.GlassIntensity;s.OverlayTwoLines=a.TwoLines;s.OverlayShadow=a.Shadow;s.OverlayTransparent=a.Transparent;
-        s.OverlaySystemBlur=a.SystemBlur;s.OverlayBorder=a.Border;s.OverlayAnimations=a.Animations;s.OverlayTransitionMs=a.TransitionMs;
+        s.OverlaySystemBlur=a.SystemBlur;s.OverlayLiquidRefraction=a.LiquidRefraction;s.OverlayBorder=a.Border;s.OverlayAnimations=a.Animations;s.OverlayTransitionMs=a.TransitionMs;
         s.OverlayAdaptiveContrast=a.AdaptiveContrast;
     }
 }

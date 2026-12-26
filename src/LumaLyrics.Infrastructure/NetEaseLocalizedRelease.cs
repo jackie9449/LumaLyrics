@@ -24,14 +24,24 @@ public sealed partial record NetEaseReleaseEvidence(long AppleReleaseId,long App
     public NetEaseFeaturedReleaseEvidence? FeaturedTrack { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NetEaseSoundtrackCastEvidence? SoundtrackCast { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NetEaseTrackAliasEvidence? TrackAlias { get; init; }
 
     internal CatalogRecordingMatch? Confirm(LyricsCandidate candidate,long? albumId)
     {
         if(AppleReleaseId<=0 || AppleSongId<=0 || SourceAlbumId<=0 || SourceSongId<=0 || TrackCount<=0
             || SourceAlbumId!=albumId || candidate.Id!=SourceSongId || candidate.Track!=Source
             || !ValidNames(Published) || !ValidNames(Japanese) || !ValidNames(Source))return null;
+        if(TrackAlias is {} trackAlias)
+            return PersonalLabel is null && ApplePublished is null && TranslatedTitle is null && CreditDisplay is null
+                && LiveCast is null && BilingualAlbum is null && FeaturedTrack is null && SoundtrackCast is null
+                && trackAlias.Confirms(this)?new(candidate.ProviderName,candidate.Id,Source,Published,Japanese):null;
         if(ApplePublished is { } apple && (apple.ReleaseId<=0 || apple.ReleaseId==AppleReleaseId || apple.SongId<=0
             || Published.DurationMs!=Japanese.DurationMs))return null;
+        if(PersonalLabel is {} label)
+            return ApplePublished is null && TranslatedTitle is null && CreditDisplay is null && LiveCast is null
+                && BilingualAlbum is null && FeaturedTrack is null && SoundtrackCast is null && label.Confirms(this)
+                ?new(candidate.ProviderName,candidate.Id,Source,Published,Japanese):null;
         bool namesMatch=(TranslatedTitle,CreditDisplay,LiveCast,BilingualAlbum,FeaturedTrack,SoundtrackCast) switch
         {
             (null,null,null,null,null,null)=>SameReleasedTrack(Japanese,Source),
@@ -92,41 +102,56 @@ public sealed partial class NetEaseTranslationProvider
     readonly SemaphoreSlim releaseGate=new(1,1);
 
     sealed record CachedRelease(DateTimeOffset Expires,IReadOnlyList<CatalogSong> Songs);
+    sealed record ParsedAlbumDetail(CatalogAlbum Album,IReadOnlyList<CatalogSong> Songs,bool HasDiscNumbers,DateTimeOffset Expires);
+    sealed record CachedTrackAlias(CatalogSong? Song,DateTimeOffset Expires);
     sealed record CatalogAlbum(long Id,string Name,string Artist,int Count,DateOnly? Released);
     readonly record struct ReleaseLookup(CatalogSong? Song,bool Unavailable,AppleLocalizedRelease? VerifiedRelease=null);
 
+    internal async Task<AppleLocalizedRelease?> TryFindVerifiedReleaseAsync(Track input,CancellationToken token,TimeSpan? maxBudget=null)
+    {
+        var track=TrackMetadata.FromAppleSession(input);
+        if(appleCatalog is null || !MayNeedLocalizedRelease(track,[],out bool preferChinese))return null;
+        return await appleCatalog.FindAsync(track,token,preferChinese,maxBudget);
+    }
+
     async Task<ReleaseLookup> FindLocalizedSongAsync(Track track,IReadOnlyList<CatalogSong> hints,CancellationToken token,
-        bool requireMemberAlbumName=false)
+        bool requireMemberAlbumName=false,TimeSpan? appleBudget=null)
     {
         if(appleCatalog is null || !MayNeedLocalizedRelease(track,hints,out bool preferChinese))return default;
         long started=Environment.TickCount64;
-        var checkedReleases=Volatile.Read(ref sessionCache).CheckedReleases;
+        var cache=Volatile.Read(ref sessionCache);
+        var checkedReleases=cache.CheckedReleases;
         AppleLocalizedRelease? apple=null;
         try
         {
             await releaseGate.WaitAsync(token);
             try
             {
-                try{apple=await appleCatalog.FindAsync(track,token,preferChinese);}
+                try{apple=await appleCatalog.FindAsync(track,token,preferChinese,appleBudget);}
                 catch(OperationCanceledException) when(!token.IsCancellationRequested){return new(null,true);}
                 if(apple is null)return default;
+                if(!apple.WholeAlbumVerified && requireMemberAlbumName)return new(null,false,apple);
                 if(requireMemberAlbumName && UniformLocalAlbumName(apple.Localized) is null
                     && AppleReleaseCatalog.BilingualReleaseName(apple.Localized.Name) is null
                     && MatchRules.CatalogAlbumMatches(apple.Published.Name,apple.Localized.Name))return new(null,false,apple);
 
-                // Reuse evidence for the verified Apple edition. A track absent from the
-                // cached Apple album can still resolve through the normal catalog search.
-                if(checkedReleases.TryGetValue(apple,out var cached) && cached.Expires>DateTimeOffset.UtcNow)
-                    return FromSongs(cached.Songs);
-
                 using var neteaseBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
                 neteaseBudget.CancelAfter(TimeSpan.FromSeconds(20));
-                var songs=await MatchReleaseAsync(apple,neteaseBudget.Token);
-                neteaseBudget.Token.ThrowIfCancellationRequested();
-                if(!checkedReleases.ContainsKey(apple) && checkedReleases.Count>=ReleaseCacheCapacity)
-                    checkedReleases.Remove(checkedReleases.MinBy(pair=>pair.Value.Expires).Key);
-                checkedReleases[apple]=new(DateTimeOffset.UtcNow+(songs.Count>0?TimeSpan.FromHours(1):TimeSpan.FromMinutes(5)),songs);
-                return FromSongs(songs);
+                if(apple.WholeAlbumVerified)
+                {
+                    if(!checkedReleases.TryGetValue(apple,out var cached) || cached.Expires<=DateTimeOffset.UtcNow)
+                    {
+                        var songs=await MatchReleaseAsync(apple,cache,neteaseBudget.Token);
+                        neteaseBudget.Token.ThrowIfCancellationRequested();
+                        if(!checkedReleases.ContainsKey(apple) && checkedReleases.Count>=ReleaseCacheCapacity)
+                            checkedReleases.Remove(checkedReleases.MinBy(pair=>pair.Value.Expires).Key);
+                        cached=new(DateTimeOffset.UtcNow+(songs.Count>0?TimeSpan.FromHours(1):TimeSpan.FromMinutes(5)),songs);
+                        checkedReleases[apple]=cached;
+                    }
+                    var result=FromSongs(cached.Songs);
+                    if(result.Song is not null || requireMemberAlbumName)return result;
+                }
+                return await FindTrackAliasSongAsync(apple,track,cache,neteaseBudget.Token);
             }
             finally{releaseGate.Release();}
         }
@@ -189,7 +214,7 @@ public sealed partial class NetEaseTranslationProvider
         return matches.Length==1?matches[0]:null;
     }
 
-    async Task<IReadOnlyList<CatalogSong>> MatchReleaseAsync(AppleLocalizedRelease apple,CancellationToken token)
+    async Task<IReadOnlyList<CatalogSong>> MatchReleaseAsync(AppleLocalizedRelease apple,SessionCache cache,CancellationToken token)
     {
         var localized=apple.Localized;
         string queryAlbum=AppleReleaseCatalog.AlbumSearchName(localized.Name);
@@ -197,16 +222,16 @@ public sealed partial class NetEaseTranslationProvider
         string baseAlbum=NetEaseReleaseCreditEvidence.WithoutFeaturing(queryAlbum);
         if((choices is null or {Length:0}) && baseAlbum!=queryAlbum)
             choices=await SearchReleasesAsync(apple,baseAlbum,token,allowOverLimit:false);
-        var verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+        var verified=await ConfirmReleaseChoicesAsync(apple,choices,cache,token);
         if(verified is {Count:0} && AppleReleaseCatalog.BilingualReleaseName(localized.Name) is {} names)
         {
             choices=await SearchReleaseNameAsync(apple,AppleReleaseCatalog.AlbumSearchName(names.Native),token);
-            verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+            verified=await ConfirmReleaseChoicesAsync(apple,choices,cache,token);
         }
         if(verified is {Count:0} && localized.Count>=5 && !MatchRules.CatalogAlbumMatches(apple.Published.Name,localized.Name))
         {
             choices=await SearchReleaseNameAsync(apple,AppleReleaseCatalog.AlbumSearchName(apple.Published.Name),token);
-            verified=await ConfirmReleaseChoicesAsync(apple,choices,token);
+            verified=await ConfirmReleaseChoicesAsync(apple,choices,cache,token);
         }
         if(verified is null or {Count:>0} || UniformLocalAlbumName(localized) is not {} memberAlbum)return verified??[];
 
@@ -215,16 +240,15 @@ public sealed partial class NetEaseTranslationProvider
         string memberQuery=AppleReleaseCatalog.AlbumSearchName(memberAlbum);
         memberQuery=NetEaseReleaseCreditEvidence.WithoutWithCredit(memberQuery,out _);
         choices=await SearchReleaseNameAsync(apple,memberQuery,token);
-        return await ConfirmReleaseChoicesAsync(apple,choices,token)??[];
+        return await ConfirmReleaseChoicesAsync(apple,choices,cache,token)??[];
     }
 
     // Null represents an ambiguous result. It cannot be rescued by trying another spelling.
     async Task<IReadOnlyList<CatalogSong>?> ConfirmReleaseChoicesAsync(AppleLocalizedRelease apple,CatalogAlbum[]? choices,
-        CancellationToken token)
+        SessionCache cache,CancellationToken token)
     {
         if(choices is null or {Length:0})return [];
         if(choices.Length>3)return null;
-        int trackCount=apple.Localized.Count;
         IReadOnlyList<CatalogSong> verified=[];
         foreach(var choice in choices)
         {
@@ -233,15 +257,10 @@ public sealed partial class NetEaseTranslationProvider
                 || SamePublishedAlbumRelease(apple,choice)
                 || SameOrdinaryRelease(apple,choice) && AppleReleaseCatalog.HasExtendedPlaySuffix(apple.Localized.Name)
                     && !AppleReleaseCatalog.HasExtendedPlaySuffix(choice.Name);
-            using var detail=needsDiscNumbers
-                ?await GetAsync($"api/v1/album/{choice.Id}",token)
-                :await GetAlbumDetailAsync(choice.Id,token,requireTrackPositions:true);
-            if(!detail.RootElement.TryGetProperty("album",out var node) || ReadAlbum(node) is not {} album
-                || album.Id!=choice.Id || !SameRelease(apple,album))continue;
-            var parent=AlbumSongsParent(detail.RootElement,node);
-            if(!parent.TryGetProperty("songs",out var rows) || rows.ValueKind!=JsonValueKind.Array || rows.GetArrayLength()!=trackCount)
-                continue;
-            var songs=ParseSongs(parent,trackCount);
+            var detail=await ReadParsedAlbumAsync(cache,choice.Id,needsDiscNumbers,token);
+            if(detail is null || !SameRelease(apple,detail.Album))continue;
+            var album=detail.Album;
+            var songs=detail.Songs;
             var matches=ConfirmAlbum(apple,album,songs);
             if(matches.Count==0 && SameOrdinaryRelease(apple,album))matches=ConfirmFeaturedAlbum(apple,album,songs);
             if(matches.Count==0)continue;
@@ -249,6 +268,104 @@ public sealed partial class NetEaseTranslationProvider
             verified=matches;
         }
         return verified;
+    }
+
+    // Both caches are scoped to the session captured before entering releaseGate.
+    async Task<ParsedAlbumDetail?> ReadParsedAlbumAsync(SessionCache cache,long id,bool needsDiscNumbers,CancellationToken token)
+    {
+        var details=cache.CheckedAlbumDetails;
+        if(details.TryGetValue(id,out var saved) && saved.Expires>DateTimeOffset.UtcNow
+            && (!needsDiscNumbers || saved.HasDiscNumbers))return saved;
+
+        bool fromV1=needsDiscNumbers;
+        using var document=needsDiscNumbers
+            ?await GetAsync($"api/v1/album/{id}",token)
+            :await GetAlbumDetailAsync(id,token,requireTrackPositions:true,onV1:()=>fromV1=true);
+        var root=document.RootElement;
+        if(!root.TryGetProperty("album",out var node) || ReadAlbum(node) is not {} album || album.Id!=id)return null;
+        var parent=AlbumSongsParent(root,node);
+        if(!parent.TryGetProperty("songs",out var rows) || rows.ValueKind!=JsonValueKind.Array
+            || rows.GetArrayLength()!=album.Count)return null;
+        var songs=ParseSongs(parent,album.Count,node);
+        if(songs.Count!=album.Count || songs.Any(s=>s.AlbumId!=id)
+            || songs.Select(s=>s.Candidate.Id).Distinct().Count()!=album.Count)return null;
+        token.ThrowIfCancellationRequested();
+        if(details.Count>=64 && !details.ContainsKey(id))details.Remove(details.MinBy(p=>p.Value.Expires).Key);
+        return details[id]=new(album,songs,fromV1,DateTimeOffset.UtcNow.AddHours(1));
+    }
+
+    async Task<ReleaseLookup> FindTrackAliasSongAsync(AppleLocalizedRelease apple,Track track,SessionCache cache,CancellationToken token)
+    {
+        if(apple.VerifiedTrackAlias(track) is not {} pair)return new(null,false,apple);
+        var (display,alias)=pair;
+        var aliases=cache.CheckedTrackAliases;
+        var key=(display.AlbumId,alias.Id);
+        var now=DateTimeOffset.UtcNow;
+        if(aliases.TryGetValue(key,out var cached) && cached.Expires>now &&
+            (cached.Song is null || cached.Song.ReleaseEvidence is {} proof && proof.Published==display.Track
+                && proof.Japanese==alias.Track && cached.Song.Candidate.CatalogMatch?.Confirms(track,cached.Song.Candidate)==true))
+            return new(cached.Song,false,apple);
+
+        var matches=new List<CatalogSong>();
+        foreach(var detail in cache.CheckedAlbumDetails.Values)
+            if(detail.Expires>now)Check(detail);
+        if(matches.Count==0)
+        {
+            var ids=await Search(alias.Track.Title,alias.Track.Artist);
+            if(ids.Length==0 && AppleReleaseCatalog.HasHan(alias.Track.Title))
+            {
+                string simplified=ChineseScript.Convert(alias.Track.Title,"simplified");
+                if(simplified!=alias.Track.Title)ids=await Search(simplified,ChineseScript.Convert(alias.Track.Artist,"simplified"));
+            }
+            if(ids.Length<=4)
+            {
+                foreach(long id in ids)
+                {
+                    var detail=await ReadParsedAlbumAsync(cache,id,false,token);
+                    if(detail is null)return new(null,true,apple);
+                    Check(detail);
+                }
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        var selected=matches.Count==1?matches[0]:null;
+        if(aliases.Count>=128 && !aliases.ContainsKey(key))aliases.Remove(aliases.MinBy(p=>p.Value.Expires).Key);
+        aliases[key]=new(selected,DateTimeOffset.UtcNow+(selected is null?TimeSpan.FromMinutes(5):TimeSpan.FromHours(1)));
+        return new(selected,false,apple);
+
+        async Task<long[]> Search(string title,string artist)
+        {
+            var hits=await SearchSongsAsync(title+" "+artist,token);
+            return hits.Where(s=>s.AlbumId is >0 && NetEaseTrackAliasEvidence.Allows(alias.Track,s.Candidate.Track))
+                .DistinctBy(s=>s.Candidate.Id).Select(s=>s.AlbumId!.Value).Distinct().Take(5).ToArray();
+        }
+
+        void Check(ParsedAlbumDetail detail)
+        {
+            var album=detail.Album;
+            // A native-only member label cannot replace the bilingual header's whole-release proof.
+            if(AppleReleaseCatalog.BilingualReleaseName(apple.Localized.Name) is not null
+                && !MatchRules.CatalogAlbumMatches(apple.Localized.Name,album.Name))return;
+            if(!MatchRules.CatalogAlbumMatches(alias.Track.Album,album.Name)
+                || !(MatchRules.ArtistCreditsCover(alias.Track.Artist,album.Artist,0)
+                    || MatchRules.ArtistCreditsCover(display.Track.Artist,album.Artist,0)))return;
+            var sameTitle=detail.Songs.Where(s=>CatalogRecordingMatch.SameName(alias.Track.Title,s.Candidate.Track.Title))
+                .Take(2).ToArray();
+            if(sameTitle.Length!=1)return;
+            var song=sameTitle[0];
+            var source=song.Candidate;
+            if(!NetEaseTrackAliasEvidence.Allows(alias.Track,source.Track,apple.Localized.Released,album.Released)
+                || album.Count==apple.Localized.Count && song.Disc>0 && song.Number>0
+                    && (song.Disc!=alias.Disc || song.Number!=alias.Number))return;
+            var evidence=new NetEaseReleaseEvidence(alias.AlbumId,alias.Id,album.Id,source.Id,album.Count,
+                display.Track,alias.Track,source.Track)
+            {
+                TrackAlias=new(display.AlbumId,display.Id,alias.AlbumId,alias.Id,alias.Disc,alias.Number,
+                    apple.Localized.Count,album.Count,apple.Localized.Released,album.Released)
+            };
+            if(evidence.Confirm(source,song.AlbumId) is {} match && match.Confirms(track,source))
+                matches.Add(song with { Candidate=source with { CatalogMatch=match },ReleaseEvidence=evidence });
+        }
     }
 
     static string? UniformLocalAlbumName(AppleCatalogAlbum album)
@@ -261,8 +378,10 @@ public sealed partial class NetEaseTranslationProvider
     async Task<CatalogAlbum[]?> SearchReleaseNameAsync(AppleLocalizedRelease apple,string name,CancellationToken token)
     {
         var choices=await SearchReleasesAsync(apple,name,token,allowOverLimit:false);
-        return choices is null or {Length:0}
-            ?await SearchReleasesAsync(apple,name+" "+apple.Localized.Artist,token,allowOverLimit:true):choices;
+        if(choices is {Length:>0})return choices;
+        choices=await SearchReleasesAsync(apple,name+" "+apple.Localized.Artist,token,allowOverLimit:true);
+        return (choices is null or {Length:0}) && !CatalogRecordingMatch.SameName(apple.Localized.Artist,apple.Published.Artist)
+            ?await SearchReleasesAsync(apple,name+" "+apple.Published.Artist,token,allowOverLimit:true):choices;
     }
 
     async Task<CatalogAlbum[]?> SearchReleasesAsync(AppleLocalizedRelease apple,string term,CancellationToken token,bool allowOverLimit)

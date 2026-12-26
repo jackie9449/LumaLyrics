@@ -10,7 +10,7 @@ namespace LumaLyrics.App;
 public sealed class ChineseTranslationPanel : StackPanel,IDisposable
 {
     readonly PlaybackCoordinator coordinator;readonly CheckBox main;readonly TextBlock progress=new(),source=new();
-    readonly Button? prepare,pause,retry,import;
+    readonly Button? prepare,pause,retry,import,reviewButton;
     bool syncing,disposed; readonly TranslationJobListPanel? jobs;
     TextBlock? scriptPreview;
     public ChineseTranslationPanel(PlaybackCoordinator coordinator,bool includeJobs=true)
@@ -26,7 +26,7 @@ public sealed class ChineseTranslationPanel : StackPanel,IDisposable
             var preview=new StackPanel();preview.Children.Add(LibraryWorkspaceUi.Text(UiText.T("双语预览"),11));var original=LibraryWorkspaceUi.Text("The stars will guide us home",20,false);original.Margin=new(0,16,0,4);preview.Children.Add(original);var translated=LibraryWorkspaceUi.Text("星光会指引我们归家",14);preview.Children.Add(translated);var note=LibraryWorkspaceUi.Text(UiText.T("原文保持主位，中文补充其下。间奏和纯音乐保持留白。"),11);note.Margin=new(0,16,0,0);preview.Children.Add(note);Children.Add(LibraryWorkspaceUi.Card(preview,20));
             scriptPreview=translated;
             var attribution=new StackPanel();attribution.Children.Add(LibraryWorkspaceUi.Text(UiText.T("当前译文来源"),14,false));source.TextWrapping=TextWrapping.Wrap;source.FontSize=12;source.LineHeight=20;source.Margin=new(0,8,0,0);ThemeManager.Bind(source,TextBlock.ForegroundProperty,"MutedBrush");attribution.Children.Add(source);
-            var reviewCurrent=DialogUi.Button(attribution,UiText.T("以 Apple Music 原词校对…"),OpenReview);AutomationProperties.SetName(reviewCurrent,UiText.T("打开 Apple Music 原词校对"));Children.Add(LibraryWorkspaceUi.Card(attribution));
+            reviewButton=DialogUi.Button(attribution,UiText.T("以 Apple Music 原词校对…"),OpenReview);AutomationProperties.SetName(reviewButton,UiText.T("打开 Apple Music 原词校对"));Children.Add(LibraryWorkspaceUi.Card(attribution));
             AutomationProperties.SetName(main,UiText.T("中文译文开关"));main.Checked+=VisibilityChanged;main.Unchecked+=VisibilityChanged;
             Attach();return;
         }
@@ -52,7 +52,7 @@ public sealed class ChineseTranslationPanel : StackPanel,IDisposable
         AddText(UiText.T("来源译文与 AI 译文分别统计，可在当前歌曲查看来源。所有译文保存在个人资料中，可单独导出。"),11);
         AddText(UiText.T("当前歌曲"),15);source.TextWrapping=TextWrapping.Wrap;source.FontSize=12;source.LineHeight=21;ThemeManager.Bind(source,TextBlock.ForegroundProperty,"MutedBrush");Children.Add(source);
         import=DialogUi.Button(this,UiText.T("导入当前歌曲的中文 LRC…"),Import);
-        var review=DialogUi.Button(this,UiText.T("以 Apple Music 原词校对…"),OpenReview);AutomationProperties.SetName(review,UiText.T("打开 Apple Music 原词校对"));
+        reviewButton=DialogUi.Button(this,UiText.T("以 Apple Music 原词校对…"),OpenReview);AutomationProperties.SetName(reviewButton,UiText.T("打开 Apple Music 原词校对"));
         if(includeJobs){jobs=new(coordinator);Children.Add(jobs);}
         else{for(int i=Children.Count-1;i>=5;i--)if(!ReferenceEquals(Children[i],source))Children.RemoveAt(i);}
         Attach();
@@ -82,6 +82,7 @@ public sealed class ChineseTranslationPanel : StackPanel,IDisposable
         progress.Text=UiText.Status(coordinator.TranslationProgress.ToString());source.Text=UiText.Status(coordinator.TranslationStatus);
         bool running=coordinator.TranslationProgress.Running;if(prepare is not null)prepare.IsEnabled=retry!.IsEnabled=!running&&coordinator.Settings.OnlineLookup;if(pause is not null)pause.IsEnabled=running;
         if(import is not null)import.IsEnabled=coordinator.Document is {IsSynced:true,Instrumental:false};
+        if(reviewButton is not null){reviewButton.IsEnabled=coordinator.CanReviewNativeApple;reviewButton.ToolTip=reviewButton.IsEnabled?null:UiText.T("原词校对仅支持已连接的 Apple Music。");}
     }
     void Import()
     {

@@ -20,7 +20,9 @@ public partial class MainWindow
             var bridge=playbackBridge;
             musicLibrary=new(token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),bridge.PlayAsync,
                 ()=>LibraryClicked(this,new()),ShowLyricsPage,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},vm,
-                ()=>_=ControlAsync("previous"),()=>PlayClicked(this,new()),()=>_=ControlAsync("next"),bridge.PlayAlbumAsync,bridge.ReadQueueAsync,bridge.InsertNextAsync,bridge.PlayQueueAsync,bridge.ReorderQueueAsync,bridge.PlayPlaylistAsync,bridge.PlayPlaylistSelectionAsync,songs=>_=OpenSongManagementAsync(songs));
+                ()=>_=ControlAsync("previous"),()=>PlayClicked(this,new()),()=>_=ControlAsync("next"),bridge.PlayAlbumAsync,bridge.ReadSharedQueueAsync,bridge.InsertNextAsync,bridge.PlayQueueAsync,bridge.ReorderQueueAsync,bridge.PlayPlaylistAsync,bridge.PlayPlaylistSelectionAsync,songs=>_=OpenSongManagementAsync(songs));
+            musicLibrary.ConfigureQueueSharing(this,bridge.InvalidateSharedQueue,()=>bridge.IsBusy);
+            musicLibrary.ConfigureNativePlaybackAvailability(()=>coordinator.CanUseNativeApple,()=>coordinator.PlayerPreferenceToken);
             MainPageHost.Children.Add(musicLibrary);
         }
         LyricsPage.Visibility=Visibility.Collapsed;musicLibrary.Visibility=Visibility.Visible;SelectNavigation(true);

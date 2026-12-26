@@ -31,7 +31,7 @@ public partial class MainWindow
         var originalBinding=subject.Binding;
         string originalStatus=subject.LyricsStatus;
         string theme=settings.UiTheme;
-        var cursor=System.Windows.Forms.Cursor.Position;
+        var cursor=System.Windows.Forms.Cursor.Position;bool nativePointerUsed=false;
         var preferences=new SettingsWindow(subject,id=>SelectUiTheme(id,false)){Owner=this,Width=980,Height=800};
         try
         {
@@ -164,7 +164,7 @@ public partial class MainWindow
 
             bool HasSelection(params Track[] tracks)=>panel.SelectedSongs.Select(row=>row.Track).ToHashSet().SetEquals(tracks);
         }
-        finally{System.Windows.Forms.Cursor.Position=cursor;preferences.Close();SelectUiTheme(theme,false);}
+        finally{if(nativePointerUsed && ManualLyricsForegroundWindow()==new WindowInteropHelper(preferences).Handle)System.Windows.Forms.Cursor.Position=cursor;preferences.Close();SelectUiTheme(theme,false);}
 
         async Task SelectSongAsync(ListBox list,Track track,Key modifier=Key.None)
         {
@@ -173,9 +173,9 @@ public partial class MainWindow
             byte modifierKey=(byte)KeyInterop.VirtualKeyFromKey(modifier);
             preferences.Activate();
             await Task.Delay(40);
-            if(ManualLyricsForegroundWindow()==IntPtr.Zero)
+            if(ManualLyricsForegroundWindow()!=handle)
             {
-                // The isolated desktop has no keyboard focus. Verify that preview leaves left-click
+                // The fixture does not own real desktop focus. Never send input to another application. Verify that preview leaves left-click
                 // available, then exercise WPF's equivalent Extended selection via the Space route.
                 var previous=new byte[256];
                 if(!ManualLyricsGetKeyboardState(previous))throw new InvalidOperationException("Could not read the verification keyboard state.");
@@ -194,7 +194,7 @@ public partial class MainWindow
                     if(!key.Handled)throw new InvalidOperationException("The song list did not process Extended selection.");
                 }
                 finally{ManualLyricsSetKeyboardState(previous);}
-                checks["libraryManual.selectionInput"]="Routed WPF preview mouse and Extended keyboard events on an isolated desktop";
+                checks["libraryManual.selectionInput"]="Routed WPF preview mouse and Extended keyboard events (fixture does not own foreground)";
                 return;
             }
             await PointAtItemAsync(item,handle);
@@ -217,9 +217,9 @@ public partial class MainWindow
             var handle=new WindowInteropHelper(preferences).Handle;
             preferences.Activate();
             await Task.Delay(40);
-            if(ManualLyricsForegroundWindow()==IntPtr.Zero)
+            if(ManualLyricsForegroundWindow()!=handle)
             {
-                // A verification desktop without system input can still exercise the WPF right-button route.
+                // When the fixture does not own desktop focus, exercise the actual WPF right-button route without native input.
                 var press=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Right)
                     {RoutedEvent=Mouse.PreviewMouseDownEvent};
                 item.RaiseEvent(press);
@@ -227,7 +227,7 @@ public partial class MainWindow
                 menu.PlacementTarget=item;
                 menu.IsOpen=true;
                 await WaitFor(()=>menu.IsOpen);
-                checks["libraryManual.rightClickInput"]="Routed WPF event on an isolated desktop";
+                checks["libraryManual.rightClickInput"]="Routed WPF event (fixture does not own foreground)";
                 return (menu,item);
             }
             await PointAtItemAsync(item,handle);
@@ -246,11 +246,11 @@ public partial class MainWindow
             return (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(row);
         }
 
-        static async Task PointAtItemAsync(ListBoxItem item,IntPtr handle)
+        async Task PointAtItemAsync(ListBoxItem item,IntPtr handle)
         {
             await WaitFor(()=>ManualLyricsForegroundWindow()==handle);
             var center=item.PointToScreen(new Point(item.ActualWidth/2,item.ActualHeight/2));
-            System.Windows.Forms.Cursor.Position=new((int)center.X,(int)center.Y);
+            System.Windows.Forms.Cursor.Position=new((int)center.X,(int)center.Y);nativePointerUsed=true;
             await Task.Delay(40);
             if(ManualLyricsForegroundWindow()!=handle)throw new InvalidOperationException("The isolated Settings window lost input focus.");
         }

@@ -10,7 +10,7 @@ public sealed class OfflineTranslationWorkflow(string root,Func<string,string?>?
 {
     static readonly JsonSerializerOptions json=new(){WriteIndented=true};
     string QueuePath=>Path.Combine(root,"offline-translation-queue.json");
-    public static bool IsMachine(ChineseTranslation translation)=>ArgosLanguages.IsMachineUrl(translation.SourceUrl);
+    public static bool IsMachine(ChineseTranslation translation)=>ArgosLanguages.IsMachineUrl(translation.SourceUrl) || translation.PlatformMachine;
     public IReadOnlyList<OfflineTranslationItem> ReadQueue()
     {
         if(!File.Exists(QueuePath))return [];

@@ -1,0 +1,23 @@
+{
+  "日志搜索与脱敏导出": "Search and export redacted logs",
+  "日志文件": "Log file",
+  "最低日志级别": "Minimum log level",
+  "全部级别": "All levels",
+  "日志关键词": "Log keyword",
+  "搜索日志": "Search logs",
+  "刷新日志文件": "Refresh log files",
+  "脱敏日志预览": "Redacted log preview",
+  "复制脱敏日志": "Copy redacted logs",
+  "导出脱敏日志": "Export redacted logs",
+  "只复制或导出当前可见的脱敏结果。日志可能包含未识别的个人信息，分享前请检查。": "Only the displayed redacted results are copied or exported. Logs may still contain unrecognized personal information; review before sharing.",
+  "当前应用日志": "Current application log",
+  "关键词已变更，请重新搜索。": "Keyword changed; search again.",
+  "当前读取范围内没有匹配日志。": "No matching logs in the loaded range.",
+  "已显示 {0} / {1} 条匹配日志": "Showing {0} / {1} matching lines",
+  "已截断：仅搜索文件末尾 256 KiB，最多显示最近 250 条匹配。": "Truncated: only the last 256 KiB is searched, showing at most the latest 250 matches.",
+  "已复制当前脱敏日志": "Copied the displayed redacted logs",
+  "保存脱敏日志": "Save redacted logs",
+  "文本文件|*.txt": "Text files|*.txt",
+  "已导出当前脱敏日志": "Exported the displayed redacted logs",
+  "无法保存日志，请检查目标目录或重试。": "Could not save logs. Check the destination or try again."
+}

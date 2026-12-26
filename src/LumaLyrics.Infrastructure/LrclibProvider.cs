@@ -151,20 +151,34 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
 
     internal async Task<LyricsLookupResult> LookupLocalizedAsync(Track track, Track published, Track localized, CancellationToken token)
     {
-        var exact = await LookupExactAsync(localized, token);
-        var verified = Confirm(exact).ToList();
-        if (AutomaticLyricsMatcher.Select(track, verified) is { Candidate.Instrumental: false })
-            return new(verified, exact.UnavailableSources);
+        var targets = new List<Track>(2);
+        if (!SameQueryIdentity(track, localized)) targets.Add(localized);
+        if (!SameQueryIdentity(track, published) && !SameQueryIdentity(published, localized)) targets.Add(published);
 
-        IReadOnlyList<LyricsCandidate> search;
-        try { search = await CompleteLookupAsync(localized, new([], exact.UnavailableSources), token); }
-        catch (LyricsProviderException ex) when (verified.Count > 0)
-        { return new(verified, exact.UnavailableSources.Append(ManualLyricsSearch.Unavailable("LRCLIB", ex))); }
+        List<LyricsCandidate> verified = [];
+        List<string> unavailable = [];
+        foreach (var target in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            LyricsLookupResult exact = new([]);
+            try { exact = await LookupExactAsync(target, token); }
+            catch (LyricsProviderException ex) { unavailable.Add(ManualLyricsSearch.Unavailable("LRCLIB", ex)); }
+            unavailable.AddRange(exact.UnavailableSources);
+            verified.AddRange(Confirm(exact));
+            if (AutomaticLyricsMatcher.Select(track, verified) is { Candidate.Instrumental: false }) break;
+
+            try
+            {
+                var search = await CompleteLookupAsync(target, new([], exact.UnavailableSources), token);
+                if (search is LyricsLookupResult result) unavailable.AddRange(result.UnavailableSources);
+                verified.AddRange(Confirm(search));
+            }
+            catch (LyricsProviderException ex) { unavailable.Add(ManualLyricsSearch.Unavailable("LRCLIB", ex)); }
+            if (AutomaticLyricsMatcher.Select(track, verified) is { Candidate.Instrumental: false }) break;
+        }
         token.ThrowIfCancellationRequested();
-        verified.AddRange(Confirm(search));
-        return new(verified.GroupBy(candidate => candidate.Id)
-                .Select(group => group.OrderByDescending(candidate => AutomaticLyricsMatcher.Assess(candidate).Accepted).First()),
-            search is LyricsLookupResult result ? result.UnavailableSources : exact.UnavailableSources);
+        return new(verified.OrderByDescending(candidate => AutomaticLyricsMatcher.Assess(candidate).Accepted)
+            .DistinctBy(candidate => candidate.Id), unavailable.Distinct());
 
         IEnumerable<LyricsCandidate> Confirm(IReadOnlyList<LyricsCandidate> candidates)
         {
@@ -181,6 +195,9 @@ public sealed partial class LrclibProvider : ILyricsProvider, IManualLyricsSearc
             }
         }
     }
+
+    private static bool SameQueryIdentity(Track a, Track b) => CatalogRecordingMatch.SameName(a.Title, b.Title) &&
+        CatalogRecordingMatch.SameName(a.Artist, b.Artist) && CatalogRecordingMatch.SameName(a.Album, b.Album);
     // An artist search is a ranked page, never proof that another recording is absent.
     // Batch and foreground lookup therefore use the same exact recording signature.
     public Task<IReadOnlyList<LyricsCandidate>> LookupLibraryAsync(Track input,CancellationToken token)=>LookupAsync(input,token);

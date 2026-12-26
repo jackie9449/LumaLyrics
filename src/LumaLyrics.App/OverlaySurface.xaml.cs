@@ -12,11 +12,13 @@ public partial class OverlaySurface : UserControl
 {
     bool reduceMotion;
     OverlayAppearance appearance=new();
+    OverlayAppearance painted=new();
     FrameworkElement? previewScene;
     VisualBrush? previewBrush;
     Rect previewViewbox;
     double? previewBrightness;
     DispatcherOperation? pendingText;
+    internal Action<double,double>? HeightTransitionRequested;
     public static readonly DependencyProperty CurrentTextProperty=DependencyProperty.Register(nameof(CurrentText),typeof(string),typeof(OverlaySurface),new PropertyMetadata("",TextChanged));
     public static readonly DependencyProperty NextTextProperty=DependencyProperty.Register(nameof(NextText),typeof(string),typeof(OverlaySurface),new PropertyMetadata("",TextChanged));
     public static readonly DependencyProperty CurrentTranslationProperty=DependencyProperty.Register(nameof(CurrentTranslation),typeof(string),typeof(OverlaySurface),new PropertyMetadata("",TextChanged));
@@ -42,6 +44,7 @@ public partial class OverlaySurface : UserControl
     {
         pendingText?.Abort();pendingText=null;
         bool motion=animate && appearance.Animations && !reduceMotion && SystemParameters.ClientAreaAnimation;
+        double previousHeight=ActualHeight;
         bool showCurrentChinese=!string.IsNullOrEmpty(CurrentTranslation) && !string.IsNullOrEmpty(CurrentText);
         bool showNextChinese=appearance.TwoLines && !string.IsNullOrEmpty(NextTranslation) && !string.IsNullOrEmpty(NextText);
         CurrentChinese.Visibility=CurrentChineseHost.Visibility=showCurrentChinese?Visibility.Visible:Visibility.Collapsed;
@@ -62,6 +65,63 @@ public partial class OverlaySurface : UserControl
             if(line.Text.Length==0 && line.Inlines.Count==0)continue;
             LyricFontRenderer.Apply(line,appearance,LyricFontRenderer.ChineseLanguage(line.Text,appearance.FontLanguage));
         }
+        ApplyLineEffects();
+        if(motion && HeightTransitionRequested is not null && IsLoaded && previousHeight>0 && ActualWidth>0)
+        {
+            double contentWidth=Math.Max(1,ActualWidth-Lines.Margin.Left-Lines.Margin.Right);
+            double MeasureLine(TextBlock line){line.InvalidateMeasure();line.Measure(new Size(contentWidth,double.PositiveInfinity));double h=line.DesiredSize.Height;line.InvalidateMeasure();return h;}
+            double targetHeight=Lines.Margin.Top+Lines.Margin.Bottom+MeasureLine(CurrentLine);
+            if(CurrentChineseHost.Visibility==Visibility.Visible)targetHeight+=CurrentChineseHost.Margin.Top+CurrentChineseHost.Margin.Bottom+MeasureLine(CurrentChinese);
+            if(NextHost.Visibility==Visibility.Visible)targetHeight+=NextHost.Margin.Top+NextHost.Margin.Bottom+MeasureLine(NextLine);
+            if(NextChineseHost.Visibility==Visibility.Visible)targetHeight+=NextChineseHost.Margin.Top+NextChineseHost.Margin.Bottom+MeasureLine(NextChinese);
+            if(double.IsFinite(targetHeight) && targetHeight>0 && Math.Abs(targetHeight-previousHeight)>=1.5)
+                HeightTransitionRequested(previousHeight,targetHeight);
+        }
+    }
+    protected override void OnDpiChanged(DpiScale oldDpi,DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi,newDpi);
+        ApplyLineEffects();
+    }
+    void ApplyLineEffects()
+    {
+        var a=painted;
+        var color=ColorOf(a.Color);
+        double scale=VisualTreeHelper.GetDpi(this).DpiScaleX;
+        Pair(CurrentLine,OutgoingCurrent,1);
+        Pair(NextLine,OutgoingNext,a.NextOpacity);
+        Pair(CurrentChinese,OutgoingCurrentChinese,.83);
+        Pair(NextChinese,OutgoingNextChinese,a.NextOpacity*.85);
+
+        void Pair(TextBlock incoming,TextBlock outgoing,double opacity)
+        {
+            ApplyLine(incoming,opacity);
+            ApplyLine(outgoing,opacity);
+        }
+        void ApplyLine(TextBlock line,double opacity)
+        {
+            var p=OverlayContrast.ResolveTextProtection(a,line.FontSize,opacity,HasCjk(line.Text),color.R,color.G,color.B);
+            if(p.UseOutline)
+            {
+                if(ContrastOutlineEffect.IsAvailable)
+                {
+                    if(line.Effect is not ContrastOutlineEffect effect || !effect.Matches(p,scale))
+                        line.Effect=new ContrastOutlineEffect(p,scale);
+                }
+                else line.Effect=new DropShadowEffect{Color=p.UseLightOutline?Colors.White:Colors.Black,
+                    ShadowDepth=0,BlurRadius=p.OutlineRadiusDip*2,Opacity=p.OutlineOpacity};
+            }
+            else line.Effect=a.Shadow?new DropShadowEffect{Color=Colors.Black,ShadowDepth=1.5,BlurRadius=6,Opacity=a.ShadowStrength}:null;
+        }
+    }
+    static bool HasCjk(string text)
+    {
+        foreach(var rune in text.EnumerateRunes())
+            if(rune.Value is >=0x3040 and <=0x318f or >=0x31a0 and <=0x31bf or >=0x31f0 and <=0x31ff
+                or >=0xff66 and <=0xffdc or >=0x1aff0 and <=0x1b16f or >=0x1100 and <=0x11ff
+                or >=0xa960 and <=0xa97f or >=0xac00 and <=0xd7ff or >=0x3400 and <=0x4dbf
+                or >=0x4e00 and <=0x9fff or >=0xf900 and <=0xfaff or >=0x20000 and <=0x3347f)return true;
+        return false;
     }
     void ReplaceLine(TextBlock incoming,TextBlock outgoing,string text,double opacity,bool animate)
     {
@@ -106,6 +166,7 @@ public partial class OverlaySurface : UserControl
     {
         var a=options.Normalize();appearance=a;this.reduceMotion=reduceMotion;StopTransitions();
         if(previewBrightness.HasValue)a=OverlayContrast.Paint(a,OverlayContrast.UseDarkText(previewBrightness.Value,false));
+        painted=a;
         Material.Apply(a,reduceMotion);
         UpdatePreviewBackdrop();
         Lines.Margin=new(a.Padding,Math.Max(12,a.Padding*.65),a.Padding,Math.Max(12,a.Padding*.65));
@@ -114,7 +175,6 @@ public partial class OverlaySurface : UserControl
         {
             line.Foreground=Solid(a.Color);line.FontWeight=weight;
             line.TextAlignment=Enum.Parse<TextAlignment>(a.Alignment);
-            line.Effect=a.Shadow?new DropShadowEffect{Color=Colors.Black,ShadowDepth=1.5,BlurRadius=6,Opacity=a.ShadowStrength}:null;
         }
         CurrentLine.FontSize=OutgoingCurrent.FontSize=a.FontSize;CurrentLine.LineHeight=OutgoingCurrent.LineHeight=a.FontSize*1.4;
         NextLine.FontSize=OutgoingNext.FontSize=a.FontSize*a.NextScale;NextLine.LineHeight=OutgoingNext.LineHeight=NextLine.FontSize*1.45;
@@ -150,7 +210,7 @@ public partial class OverlaySurface : UserControl
         }
         bool frost=appearance.Material=="frost";
         PreviewBackdrop.Opacity=(frost?.98:.78)*appearance.BackgroundEffectOpacity();
-        double radius=frost?24:12;
+        double radius=frost?22+12*appearance.GlassIntensity:7+7*appearance.GlassIntensity;
         if(PreviewBackdrop.Effect is not BlurEffect blur || blur.Radius!=radius)
             PreviewBackdrop.Effect=new BlurEffect{Radius=radius,RenderingBias=RenderingBias.Quality};
         if(!IsLoaded || ActualWidth<=0 || ActualHeight<=0)return;

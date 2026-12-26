@@ -28,13 +28,41 @@ public partial class MainWindow
         identifier=new(){Size=(uint)Marshal.SizeOf<TrayIdentifier>(),Window=window?.Handle??0,Id=id is null?0:Convert.ToUInt32(id.GetValue(icon))};
         return identifier.Window!=0 && id is not null;
     }
-    static async Task<bool> RegisteredTrayAsync(TrayIdentifier identifier)
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct TrayNotifyData
+    {
+        public uint Size;public nint Window;public uint Id,Flags,Callback;public nint Icon;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]public string Tip;
+        public uint State,StateMask;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=256)]public string Info;
+        public uint TimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=64)]public string InfoTitle;
+        public uint InfoFlags;public Guid Guid;public nint BalloonIcon;
+    }
+    [DllImport("shell32.dll",EntryPoint="Shell_NotifyIconW")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool TrayNotify(uint message,in TrayNotifyData data);
+    static bool VerifyTrayRegistration(TrayIdentifier identifier,nint icon)
+    {
+        // NIM_MODIFY is not NIM_ADD: attempt to update only our existing icon
+        // to the very same embedded HICON; actual Shell success/failure is evidence.
+        // https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw
+        var data=new TrayNotifyData{Size=(uint)Marshal.SizeOf<TrayNotifyData>(),Window=identifier.Window,Id=identifier.Id,
+            Flags=2,Icon=icon,Tip="",Info="",InfoTitle=""};
+        return TrayNotify(1,in data);
+    }
+    static object TrayRectangleObservation(TrayIdentifier identifier)
+    {
+        int hr=TrayGetRect(in identifier,out var rect);
+        // A registered icon may be in overflow. Do not change the user's pinning or
+        // treat an unavailable visible rectangle as failure to register the icon.
+        return new{HResult=hr,BoundsAvailable=hr==0 && rect.Right>rect.Left && rect.Bottom>rect.Top};
+    }
+    static async Task<bool> RegisteredTrayAsync(TrayIdentifier identifier,nint icon)
     {
         for(int attempt=0;attempt<30;attempt++)
         {
-            // HRESULT 1 also accompanies a valid Shell rectangle on this desktop.
-            // Require a successful HRESULT and actual bounds; Visible alone is insufficient.
-            if(TrayGetRect(in identifier,out var rect)>=0 && rect.Right>rect.Left && rect.Bottom>rect.Top)return true;
+            if(VerifyTrayRegistration(identifier,icon))return true;
             await Task.Delay(50);
         }
         return false;
@@ -73,11 +101,12 @@ public partial class MainWindow
             }
             sheet.Measure(new(sheet.Width,sheet.Height));sheet.Arrange(new(0,0,sheet.Width,sheet.Height));sheet.UpdateLayout();VisualVerification.Save(sheet,Path.Combine(directory,"tray-icon-preview.png"),true);
             bool identity=TryTrayIdentifier(tray!,out var identifier);checks["tray.nativeIdentifierAvailable"]=identity;
-            checks["tray.shellHasRegisteredIconRectangle"]=identity && await RegisteredTrayAsync(identifier);
+            checks["tray.shellHasRegisteredIcon"]=identity && await RegisteredTrayAsync(identifier,trayIcon!.Handle);
+            checks["tray.shellRectangleObservation"]=TrayRectangleObservation(identifier);
             var menu=tray!.ContextMenuStrip!;
             checks["tray.recoveryAndAppearanceCommandsPresent"]=new[]{"打开浮光歌词","显示 / 隐藏歌词","解锁歌词","恢复默认位置","桌面歌词外观…","退出"}.All(text=>menu.Items.OfType<Forms.ToolStripMenuItem>().Any(item=>item.Text==text));
             settings.CloseToTray=true;Close();await Settle();
-            checks["tray.closeHidesWindowAndKeepsRecovery"]=!IsVisible && !quitting && CanRecoverOverlay && identity && await RegisteredTrayAsync(identifier);
+            checks["tray.closeHidesWindowAndKeepsRecovery"]=!IsVisible && !quitting && CanRecoverOverlay && identity && await RegisteredTrayAsync(identifier,trayIcon!.Handle);
             menu.Items.OfType<Forms.ToolStripMenuItem>().Single(item=>item.Text=="打开浮光歌词").PerformClick();await Settle();
             checks["tray.openMenuCommandRestoresWindow"]=IsVisible && WindowState==WindowState.Normal;
             WindowState=WindowState.Minimized;
@@ -85,11 +114,12 @@ public partial class MainWindow
             checks["tray.doubleClickHandlerRestoresMinimizedWindow"]=IsVisible && WindowState==WindowState.Normal;
             DisposeTray();await Settle();
             checks["tray.disposalClearsOwnedResources"]=tray is null && trayIcon is null && menu.IsDisposed && !CanRecoverOverlay;
-            checks["tray.disposalRemovesShellRegistration"]=identity && TrayGetRect(in identifier,out _)<0;
+            checks["tray.disposalRemovesShellRegistration"]=identity && !VerifyTrayRegistration(identifier,expected.Handle);
+            checks["tray.disposedRectangleObservation"]=TrayRectangleObservation(identifier);
             SetupTray();bool recreated=tray is not null && TryTrayIdentifier(tray,out identifier);
-            bool registered=recreated && await RegisteredTrayAsync(identifier);
+            bool registered=recreated && await RegisteredTrayAsync(identifier,trayIcon!.Handle);
             checks["tray.recreatedIconRegistersAndRecovers"]=CanRecoverOverlay && registered;
-            checks["tray.recreatedShellResult"]=TrayGetRect(in identifier,out _);
+            checks["tray.recreatedRectangleObservation"]=TrayRectangleObservation(identifier);
         }
         finally
         {

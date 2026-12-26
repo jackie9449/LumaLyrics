@@ -5,6 +5,8 @@ namespace LumaLyrics.Infrastructure;
 public sealed class AppSettings
 {
     public string UiTheme { get; set; } = AppThemes.Default;
+    public Dictionary<string,DesktopLyricFontProfile> DesktopMainLyricFonts {get;set;}=[];
+    public Dictionary<string,DesktopLyricFontProfile> DesktopImmersiveFonts {get;set;}=[];
     public bool ShowPlaybackQueue { get; set; } = true;
     public bool OnlineLookup { get; set; } = true;
     public bool VerboseDiagnostics { get; set; }
@@ -40,6 +42,7 @@ public sealed class AppSettings
     public string OverlayFontWeight { get; set; } = "SemiBold";
     public bool OverlayTransparent { get; set; }
     public bool OverlaySystemBlur { get; set; } = true;
+    public bool OverlayLiquidRefraction { get; set; }
     public bool OverlayBorder { get; set; } = true;
     public double OverlayCornerRadius { get; set; } = 24;
     public double? OverlayCornerRatio { get; set; }
@@ -53,9 +56,12 @@ public sealed class AppSettings
     public double OverlayWidth { get; set; } = 820;
     public double? OverlayLeft { get; set; }
     public double? OverlayTop { get; set; }
+    public string? OverlayMonitor {get;set;}
+    public Dictionary<string,OverlayMonitorPlacement> OverlayMonitorPlacements {get;set;}=new(StringComparer.OrdinalIgnoreCase);
     public double? MainLeft { get; set; }
     public double? MainTop { get; set; }
     public bool OverlayVisible { get; set; } = true;
+    public int OverlayBlankHideSeconds { get; set; } = 10;
     public bool FadeOnPause { get; set; }
     public string ToggleHotkey { get; set; } = "Ctrl+Alt+L";
     public string UnlockHotkey { get; set; } = "Ctrl+Alt+U";
@@ -83,6 +89,10 @@ public sealed class SettingsStore
             if(!File.Exists(path))return new();
             string raw=File.ReadAllText(path);var settings=JsonSerializer.Deserialize<AppSettings>(raw)??new();
             if(!ArgosLanguages.IsSelection(settings.OfflineTranslationLanguage))settings.OfflineTranslationLanguage="auto";
+            settings.OverlayBlankHideSeconds=OverlayBlankHidePolicy.NormalizeSeconds(settings.OverlayBlankHideSeconds);
+            settings.OverlayMonitorPlacements=OverlayMonitorLayout.Normalize(settings.OverlayMonitorPlacements);
+            settings.DesktopMainLyricFonts=DesktopLyricTypography.NormalizeProfiles(settings.DesktopMainLyricFonts);
+            settings.DesktopImmersiveFonts=DesktopLyricTypography.NormalizeProfiles(settings.DesktopImmersiveFonts);
             using var json=JsonDocument.Parse(raw);
             if(json.RootElement.ValueKind==JsonValueKind.Object && !json.RootElement.TryGetProperty(nameof(AppSettings.ShowChineseTranslation),out _) && json.RootElement.TryGetProperty(nameof(AppSettings.OverlayShowChineseTranslation),out var legacy) && legacy.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 settings.ShowChineseTranslation=legacy.GetBoolean();

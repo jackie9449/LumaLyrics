@@ -16,6 +16,7 @@ $privateFiles=@(Get-ChildItem -LiteralPath $distributionRoot -Recurse -Force -Fi
     $privateDirectory=@($segments | Where-Object {$_ -in @('cache','logs','personal-library','profiles','translations','translation-jobs','translation-batches','translation-state','originals','models','source-models','lyrics-review','ocr-models','instruments','instrument-models','lyric-timing','个人资料')}).Count -gt 0
     $privateName=$_.Name -match '^(settings|data-location|personal-library)\.json$|^(library|artwork)-(prefetch|import).*\.(json|lock|pause)$|^translation-preparation.*\.(json|lock|pause)$|^translations?([-.].*)?\.json$|^(model\.bin|sentencepiece\.bpe\.model|shared_vocabulary\.(json|txt))$'
     $privateName=$privateName -or $_.Name -match '^(task|batch-task)\.md$|^(batch|request|receipt|agent-progress|translation-result|TranslationJobs|TranslationBatches|TranslationHistory)\.json$'
+    $privateName=$privateName -or $_.Name -match '^(pending-individual-overrides|album-apply-job)\.json(\.[0-9a-fA-F-]+)?(\.(tmp|part))?$'
     $privateQueue=$_.Name -match '^(playback[-_.]?queue|current[-_.]?queue|queue)([-_.].*)?\.json$|^native-(playback|queue|read-safety|memory-safety|hang).*\.(json|jsonl)$'
     $privateReview=$_.Name -match '^(review|lyrics-review|ocr|native-ocr|native-lyrics|native-ttml|apple-original|coverage-audit|library-coverage)([-_.].*)?\.(json|png|jpe?g)$'
     $privateInstrument=$_.Name -match '^instrument([-.].*)?\.(json|jsonl|log)$|^(yamnet|panns)([-_.].*)?\.(json|h5|pth|pt)$'

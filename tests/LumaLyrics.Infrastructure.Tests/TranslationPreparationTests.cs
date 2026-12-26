@@ -6,6 +6,7 @@ public class TranslationPreparationTests : IDisposable
     readonly string root=Path.Combine(Path.GetTempPath(),"Luma-translation-preparation-tests-"+Guid.NewGuid().ToString("N"));
     static readonly Track Track=new("Own song","Own artist","Own album",10000);
     const string Original="[00:01]We sail home\n[00:04]Across the quiet bay\n[00:08]The stars will guide us";
+    const string SplitOriginal="[00:01]We sail\n[00:02]home\n[00:04]Across the quiet bay\n[00:08]The stars will guide us";
     const string Translated="[00:01]我们驶向家乡\n[00:04]穿过宁静海湾\n[00:08]星光为我们引路";
     static LibrarySnapshot Snapshot(params Track[] tracks)=>new("own-library",tracks.Length,tracks.Select((t,i)=>new LibraryTrack(i.ToString(),t)).ToArray(),"own");
     sealed class Provider(Func<Track,CancellationToken,Task<IReadOnlyList<TranslationCandidate>>> lookup):ITranslationProvider{public Task<IReadOnlyList<TranslationCandidate>> LookupAsync(Track t,CancellationToken c)=>lookup(t,c);}
@@ -30,6 +31,53 @@ public class TranslationPreparationTests : IDisposable
     {
         using var lyrics=new LyricsRepository(Path.Combine(root,"lyrics.db"));using var translations=new TranslationRepository(root);lyrics.Save(Track,Original.Replace("home","away"),"manual",true);
         await new TranslationPreparation(root,Found()).PrepareAsync(Snapshot(Track),lyrics,translations,default);Assert.Empty(translations.ReadAll());Assert.Equal(1,translations.Progress().Mismatch);Assert.Contains("away",lyrics.Find(Track)!.Raw);
+    }
+    [Fact]
+    public async Task OptInAdoptsVerifiedOriginalWhenLocalLineBreaksPreventAlignment()
+    {
+        using var lyrics=new LyricsRepository(Path.Combine(root,"lyrics.db"));
+        lyrics.Save(Track,SplitOriginal,"own automatic",false);
+        var workflow=new TranslationWorkflow(root,Found());
+
+        var unchanged=await workflow.PrepareAsync(Track,true,false,default);
+        Assert.Equal(TranslationLookupState.Mismatch,unchanged.Lookup.State);
+        Assert.Equal(SplitOriginal,lyrics.FindReadOnly(Track)!.Raw);
+
+        var result=await workflow.PrepareAsync(Track,true,false,default,allowReplaceAutomaticOriginal:true);
+        Assert.Equal(TranslationLookupState.Found,result.Lookup.State);
+        Assert.Contains("采用",result.Lookup.Message);
+        var saved=lyrics.FindReadOnly(Track)!;
+        Assert.Equal(Original,saved.Raw);
+        Assert.False(saved.Manual);
+        Assert.Equal(0,saved.OffsetMs);
+        var current=new LrcParser().Parse(saved.Raw);
+        using var translations=new TranslationRepository(root);
+        var translation=Assert.Single(translations.ReadAll());
+        Assert.Equal(TranslationAlignment.Hash(saved.Raw),translation.Translation.SourceHash);
+        Assert.NotNull(translations.FindActive(Track,current));
+        Assert.Null(translations.FindActive(Track,new LrcParser().Parse(SplitOriginal)));
+    }
+    [Theory]
+    [InlineData("own manual",true,0)]
+    [InlineData("own automatic",false,100)]
+    [InlineData("Apple Music · 本机 TTML",false,0)]
+    public async Task OptInPreservesProtectedOriginal(string source,bool manual,double offset)
+    {
+        using var lyrics=new LyricsRepository(Path.Combine(root,"lyrics.db"));
+        using var translations=new TranslationRepository(root);
+        var saved=lyrics.Save(Track,SplitOriginal,source,manual);
+        if(offset!=0)lyrics.SetOffset(saved.Id,offset);
+
+        var result=await new TranslationWorkflow(root,Found()).PrepareAsync(lyrics,translations,Track,true,false,default,
+            allowReplaceAutomaticOriginal:true);
+        Assert.Equal(TranslationLookupState.Mismatch,result.Lookup.State);
+        var current=lyrics.FindReadOnly(Track)!;
+        Assert.Equal(saved.Id,current.Id);
+        Assert.Equal(SplitOriginal,current.Raw);
+        Assert.Equal(source,current.Source);
+        Assert.Equal(manual,current.Manual);
+        Assert.Equal(offset,current.OffsetMs);
+        Assert.Empty(translations.ReadAll());
     }
     [Fact] public async Task SharedWorkflowReleasesTheDatabaseGateDuringLookupAndRejectsAChangedOriginal()
     {

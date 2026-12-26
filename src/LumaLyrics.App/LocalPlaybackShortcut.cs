@@ -12,7 +12,7 @@ internal static class LocalPlaybackShortcut
     {
         window.PreviewKeyDown+=(_,e)=>
         {
-            if(e.Handled || e.Key!=Key.Space || Keyboard.Modifiers!=ModifierKeys.None || !window.IsActive || HotkeySettingsPanel.IsRecording)return;
+            if(e.Handled || e.Key!=Key.Space || Keyboard.Modifiers!=ModifierKeys.None || !window.IsVisible || window.WindowState==WindowState.Minimized || !window.IsActive || HotkeySettingsPanel.IsRecording)return;
             if(OwnsSpace(Keyboard.FocusedElement as DependencyObject) || OwnsSpace(e.OriginalSource as DependencyObject))return;
             // Consume held-key repeats without repeatedly toggling playback.
             e.Handled=true;

@@ -4,17 +4,31 @@ using System.Security.Cryptography;
 using System.Text;
 namespace LumaLyrics.Infrastructure;
 
-public sealed class LyricsRepository : ILyricsRepository, IDisposable
+public sealed partial class LyricsRepository : ILyricsRepository, IDisposable
 {
     readonly SqliteConnection db;
+    readonly bool readOnly;
     readonly bool failurePoliciesAvailable;
     public const string PolicyRetryReason="匹配规则已更新，等待重新评估原词。";
     public int RequeuedForPolicy {get;private set;}
     LyricsBinding ILyricsRepository.Save(Track track,string raw,string source,bool manual,bool instrumental,bool plain,string? providerJson)=>Save(track,raw,source,manual,instrumental,plain,providerJson);
     public LyricsRepository(string path,bool readOnly=false)
     {
-        db = new(new SqliteConnectionStringBuilder{DataSource=path,Mode=readOnly?SqliteOpenMode.ReadOnly:SqliteOpenMode.ReadWriteCreate}.ToString()); db.Open();
+        this.readOnly=readOnly;
+        db = new(new SqliteConnectionStringBuilder{DataSource=path,Mode=readOnly?SqliteOpenMode.ReadOnly:SqliteOpenMode.ReadWriteCreate,Pooling=false}.ToString()); db.Open();
+        albumAppliedBindingsAvailable=!readOnly || LyricsSchemaLookup.HasTable(db,"AlbumAppliedBindings");
         if(readOnly){using var check=db.CreateCommand();check.CommandText="PRAGMA user_version";if(Convert.ToInt32(check.ExecuteScalar())!=5)throw new InvalidDataException("原词库版本不兼容。");using var tables=db.CreateCommand();tables.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='LookupFailurePolicy'";failurePoliciesAvailable=Convert.ToInt32(tables.ExecuteScalar())==1;return;}
+        try
+        {
+        Execute("PRAGMA foreign_keys=ON");
+        lock (RepositorySchemaStamp.InitializationGate)
+        {
+        if (RepositorySchemaStamp.IsCurrent(db, 5, "lyrics-1") &&
+            Convert.ToInt32(Scalar("SELECT PolicyVersion FROM LyricsPolicyState WHERE Id=1")) == AutomaticLyricsMatcher.PolicyVersion)
+        {
+            failurePoliciesAvailable=true;
+            return;
+        }
         using(var version=db.CreateCommand())
         {
             version.CommandText="PRAGMA user_version";var old=Convert.ToInt32(version.ExecuteScalar());
@@ -32,6 +46,7 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
             CREATE INDEX IF NOT EXISTS IX_Tracks_Fingerprint ON Tracks(Fingerprint);
             CREATE TABLE IF NOT EXISTS LyricsDocuments(Id TEXT PRIMARY KEY, Raw TEXT NOT NULL, Source TEXT, Hash TEXT, FetchedUtc TEXT, Instrumental INTEGER, ParserVersion INTEGER DEFAULT 1, Plain INTEGER DEFAULT 0, ProviderJson TEXT);
             CREATE TABLE IF NOT EXISTS TrackLyricsBindings(Id TEXT PRIMARY KEY, TrackId TEXT REFERENCES Tracks(Id), DocumentId TEXT REFERENCES LyricsDocuments(Id), Manual INTEGER, UNIQUE(TrackId));
+            CREATE TABLE IF NOT EXISTS AlbumAppliedBindings(BindingId TEXT PRIMARY KEY REFERENCES TrackLyricsBindings(Id) ON DELETE CASCADE,AlbumKey TEXT NOT NULL,Source TEXT NOT NULL,RawHash TEXT NOT NULL,Origin TEXT NOT NULL,AppliedUtc TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS SyncOffsets(BindingId TEXT PRIMARY KEY REFERENCES TrackLyricsBindings(Id) ON DELETE CASCADE, Offset REAL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS LookupFailures(Fingerprint TEXT PRIMARY KEY, ExpiresUtc TEXT);
             CREATE TABLE IF NOT EXISTS LookupFailurePolicy(Fingerprint TEXT PRIMARY KEY,ExpiresUtc TEXT,PolicyVersion INTEGER);
@@ -73,7 +88,12 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
             }
             policy.Commit();
         }
+        RepositorySchemaStamp.MarkCurrent(db, "lyrics-1");
+        }
+        }
+        catch { db.Dispose(); throw; }
     }
+    object? Scalar(string sql) { using var c=Command(sql); return c.ExecuteScalar(); }
     SqliteCommand Command(string sql, params (string, object?)[] parameters)
     {
         var c = db.CreateCommand(); c.CommandText = sql;
@@ -110,6 +130,27 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         using var r = c.ExecuteReader();
         return r.Read() ? new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetBoolean(4), r.GetDouble(5), r.GetBoolean(6), r.GetBoolean(7),r.IsDBNull(8)?null:r.GetString(8)) : null;
     }
+    // Cheap local gate: don't spend either provider's catalog quota if the album has no manual anchor.
+    public bool HasManualNetEaseAlbumAnchor(Track track)
+    {
+        track=TrackMetadata.FromAppleSession(track);
+        if(string.IsNullOrWhiteSpace(track.Album))return false;
+        using var command=Command("""
+            SELECT DISTINCT t.Album
+            FROM Tracks t JOIN TrackLyricsBindings b ON b.TrackId=t.Id
+            JOIN LyricsDocuments d ON d.Id=b.DocumentId
+            WHERE b.Manual=1 AND d.Instrumental=0 AND
+              CASE WHEN json_valid(d.ProviderJson)
+                   THEN json_extract(d.ProviderJson,'$.Provider')='NetEase'
+                     AND COALESCE(json_extract(d.ProviderJson,'$.CatalogAlbumId'),0)>0
+                   ELSE 0 END
+            """ + (albumAppliedBindingsAvailable ? " AND NOT EXISTS(SELECT 1 FROM AlbumAppliedBindings a WHERE a.BindingId=b.Id AND a.Origin='Batch')" : ""));
+        using var reader=command.ExecuteReader();
+        while(reader.Read())
+            if(!reader.IsDBNull(0) && CatalogRecordingMatch.SameName(track.Album,reader.GetString(0)))return true;
+        return false;
+    }
+
     public bool IsCurrentLibraryMember(LibraryQueueItem member)
     {
         using var check=Command("""
@@ -125,18 +166,32 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         if(TrackMetadata.FromAppleSession(member.Track)!=track || !IsCurrentLibraryMember(member))
             throw new InvalidDataException("写入前资料库成员已变化，未保存自动歌词。");
     }
-    public LyricsBinding? SaveStaticFallback(Track track,IReadOnlyList<LyricsCandidate> candidates,LibraryQueueItem? expectedLibrary=null)
+    public LyricsBinding? SaveStaticFallback(Track track,IReadOnlyList<LyricsCandidate> candidates,LibraryQueueItem? expectedLibrary=null,string? preferredProvider=null)
     {
-        var selected=AutomaticLyricsMatcher.SelectStatic(track,candidates);
+        var selected=AutomaticLyricsMatcher.SelectStatic(track,candidates,preferredProvider);
         return selected is null?null:Save(track,selected.Content,selected.SourceLabel+LyricsBinding.StaticFallbackSourceSuffix,false,plain:true,
             providerJson:selected.RawJson,expectedLibrary:expectedLibrary,preserveReliable:true);
     }
     public LyricsBinding Save(Track track, string raw, string source, bool manual, bool instrumental = false, bool plain = false, string? providerJson = null,LibraryQueueItem? expectedLibrary=null,bool onlyIfMissing=false,bool preserveReliable=false,string? expectedBindingId=null)
+        => SaveCore(track,raw,source,manual,instrumental,plain,providerJson,expectedLibrary,onlyIfMissing,preserveReliable,expectedBindingId,null,out _);
+
+    internal bool MergeDesktop(Track track,string raw,string source,bool manual,bool instrumental,bool plain,string? providerJson,double offset)
     {
+        SaveCore(track,raw,source,manual,instrumental,plain,providerJson,null,false,!manual,null,offset,out bool changed);
+        return changed;
+    }
+
+    private LyricsBinding SaveCore(Track track,string raw,string source,bool manual,bool instrumental,bool plain,string? providerJson,
+        LibraryQueueItem? expectedLibrary,bool onlyIfMissing,bool preserveReliable,string? expectedBindingId,double? importOffset,out bool changed)
+    {
+        changed=false;
         track=TrackMetadata.FromAppleSession(track);
         using var tx = db.BeginTransaction(deferred:false);
         if(expectedLibrary is {} member)RequireCurrentLibraryMember(track,member);
         var current=FindReadOnly(track);
+        if(importOffset is double offset && current is not null && current.Raw==raw && current.Source==source &&
+            current.Manual==manual && current.Instrumental==instrumental && current.Plain==plain && current.OffsetMs==offset)
+        {tx.Commit();return current;}
         if(manual && expectedLibrary is not null && current?.Id!=expectedBindingId)
             throw new InvalidDataException("所选歌曲的原词已变化，请从歌曲列表重新打开手动查词。");
         if(current?.Manual==true && !manual){tx.Commit();return current;}
@@ -148,9 +203,15 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         string trackId = FindTrack(track) ?? Guid.NewGuid().ToString("N");
         UpsertTrack(trackId,track,updateDuration:true);
         var binding=ReplaceBinding(trackId,raw,source,manual,instrumental,plain,providerJson);
+        if(importOffset is double importedOffset && importedOffset!=0)
+        {
+            SetOffset(binding.Id,importedOffset);
+            binding=binding with{OffsetMs=importedOffset};
+        }
         bool automaticReady=LibraryPrefetcher.QualityOf(binding,track);
         Execute("UPDATE LibraryTracks SET State=$state,LyricsKind=$kind,RetryUtc=NULL,Detail=NULL WHERE Fingerprint=$f AND ($d IS NULL OR Duration IS NULL OR ABS(Duration-$d)<=5000)",("$state",manual?"Manual":automaticReady?"Cached":"Incomplete"),("$kind",automaticReady?instrumental?"Instrumental":"Synced":""),("$f",track.Fingerprint),("$d",track.DurationMs));
         tx.Commit(); ClearFailure(track);
+        changed=true;
         return binding;
     }
     public IReadOnlyList<(LibraryQueueItem Member, LyricsBinding Binding)> SaveManualInstrumentalBatch(
@@ -357,10 +418,109 @@ public sealed class LyricsRepository : ILyricsRepository, IDisposable
         while(r.Read()){var state=r.GetString(0);int count=r.GetInt32(2);counts[state]=counts.GetValueOrDefault(state)+count;if(state=="Cached"){if(r.GetString(1)=="Instrumental")instrumental+=count;else if(r.GetString(1)=="Synced")synced+=count;}}
         return new(counts.Values.Sum(),counts.GetValueOrDefault("Cached"),counts.GetValueOrDefault("Missing")+counts.GetValueOrDefault("Incomplete"),counts.GetValueOrDefault("Error"),running,message){Synced=synced,Instrumental=instrumental,Manual=counts.GetValueOrDefault("Manual")};
     }
+
+    private const string ActiveAndroidAlbumRows = """
+        FROM LibraryTracks l
+        WHERE l.Active=1 AND l.Source LIKE 'android:album:%'
+          AND EXISTS(SELECT 1 FROM LibraryMembership m WHERE m.Source=l.Source AND m.PersistentId=l.PersistentId)
+        """;
+
+    public bool HasPotentialMislocalizedAlbumTracks()
+    {
+        using var command = Command("SELECT l.Artist " + ActiveAndroidAlbumRows);
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+            if (!rows.IsDBNull(0) && AppleReleaseCatalog.HasJapaneseKana(rows.GetString(0))) return true;
+        return false;
+    }
+
+    public int RepairMislocalizedAlbumTracks(IReadOnlyList<Track>? knownTracks = null)
+    {
+        if (readOnly) throw new InvalidOperationException("修复专辑曲目需要可写的歌词库。");
+        using var transaction = db.BeginTransaction(deferred: false);
+        var entries = new List<(string Source, string Id, string State, string? Fingerprint, Track Track)>();
+        using (var command = Command("SELECT l.Source,l.PersistentId,l.State,l.Fingerprint,l.Title,l.Artist,l.Album,l.Duration " + ActiveAndroidAlbumRows))
+        using (var rows = command.ExecuteReader())
+        {
+            while (rows.Read())
+            {
+                if (rows.IsDBNull(5) || !AppleReleaseCatalog.HasJapaneseKana(rows.GetString(5))) continue;
+                entries.Add((rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.IsDBNull(3) ? null : rows.GetString(3),
+                    new Track(rows.GetString(4), rows.GetString(5), rows.GetString(6), rows.IsDBNull(7) ? null : rows.GetDouble(7))));
+            }
+        }
+        if (entries.Count == 0) return 0;
+
+        var evidence = new List<Track>();
+        using (var command = Command("SELECT Title,Artist,Album,Duration FROM Tracks WHERE Title<>'' AND Artist<>'' AND Album<>''"))
+        using (var rows = command.ExecuteReader())
+        {
+            while (rows.Read())
+                evidence.Add(new Track(rows.GetString(0), rows.GetString(1), rows.GetString(2), rows.IsDBNull(3) ? null : rows.GetDouble(3)));
+        }
+        if (knownTracks is not null) evidence.AddRange(knownTracks);
+        var byAlbum = evidence.Where(track => !string.IsNullOrWhiteSpace(track.Title) &&
+                !string.IsNullOrWhiteSpace(track.Album) && AppleReleaseCatalog.IsLatinArtist(track.Artist))
+            .ToLookup(track => MatchRules.Normalize(track.Album));
+
+        int repaired = 0;
+        foreach (var group in entries.GroupBy(row => (row.Source, row.Track.Album)))
+        {
+            var artists = byAlbum[MatchRules.Normalize(group.Key.Album)]
+                .Where(known => CatalogRecordingMatch.SameName(group.Key.Album, known.Album) && group.Any(row =>
+                    CatalogRecordingMatch.SameName(row.Track.Title, known.Title) &&
+                    (!row.Track.DurationMs.HasValue || !known.DurationMs.HasValue ||
+                        CatalogRecordingMatch.PlausibleDuration(row.Track.DurationMs, known.DurationMs))))
+                .DistinctBy(known => MatchRules.Normalize(known.Artist)).Take(2).ToArray();
+            if (artists.Length != 1) continue;
+            string artist = artists[0].Artist;
+            foreach (var row in group)
+            {
+                if (row.State == "Manual" || FindCore(row.Track, updateDuration: false)?.Manual == true) continue;
+                var corrected = row.Track with { Artist = artist };
+                var existing = FindCore(corrected, updateDuration: false);
+                Execute("DELETE FROM LookupFailures WHERE Fingerprint IN ($old, $new)",
+                    ("$old", row.Track.Fingerprint), ("$new", corrected.Fingerprint));
+                Execute("DELETE FROM LookupFailurePolicy WHERE Fingerprint IN ($old, $new)",
+                    ("$old", row.Track.Fingerprint), ("$new", corrected.Fingerprint));
+                Execute("""
+                    UPDATE LibraryTracks SET Artist=$artist,Fingerprint=$new,State=$state,LyricsKind=$kind,Detail=$detail,RetryUtc=NULL
+                    WHERE Source=$source AND PersistentId=$id AND Fingerprint IS $old
+                    """,
+                    ("$artist", artist), ("$new", corrected.Fingerprint), ("$old", row.Fingerprint),
+                    ("$source", row.Source), ("$id", row.Id),
+                    ("$state", existing is null ? "Pending" : existing.Manual ? "Manual" : "Cached"),
+                    ("$kind", existing is null ? "" : existing.Instrumental ? "Instrumental" : existing.Plain ? "Plain" : "Synced"),
+                    ("$detail", existing is null ? "已校正专辑歌手名，等待重新获取" : null));
+                repaired++;
+            }
+        }
+        if (repaired > 0) Execute("DELETE FROM LibrarySyncState WHERE Id=1");
+        transaction.Commit();
+        return repaired;
+    }
+
     public void SetLibraryState(LibraryQueueItem item,string state,string detail,string kind="")
     {
         Execute("UPDATE LibraryTracks SET State=$state,Detail=$detail,LyricsKind=$kind,RetryUtc=$retry WHERE Active=1 AND Fingerprint=$f AND Source=$s AND PersistentId=$id",("$f",item.Track.Fingerprint),("$state",state),("$detail",detail),("$kind",kind),("$retry",state is "Cached" or "Manual" or "Pending"?null:DateTimeOffset.UtcNow.Add(state=="Error"?TimeSpan.FromMinutes(15):TimeSpan.FromDays(1)).ToString("O")),("$s",item.Source),("$id",item.PersistentId));
     }
+    public bool ResetLibraryRetry(LibraryQueueItem member)
+    {
+        using var transaction=db.BeginTransaction(deferred:false);
+        if(!IsCurrentLibraryMember(member))return false;
+        var binding=FindReadOnly(member.Track);
+        if(binding is not null && (binding.Manual || LibraryPrefetcher.QualityOf(binding,member.Track)))return false;
+        using var update=Command("""
+            UPDATE LibraryTracks SET RetryUtc=NULL,State='Pending',Detail=NULL
+            WHERE Source=$s AND PersistentId=$p AND Active=1 AND Fingerprint=$f
+              AND State NOT IN ('Cached','Manual') AND RetryUtc IS NOT NULL
+            """,("$s",member.Source),("$p",member.PersistentId),("$f",member.Track.Fingerprint));
+        if(update.ExecuteNonQuery()!=1)return false;
+        ClearFailure(member.Track);
+        transaction.Commit();
+        return true;
+    }
+
     public void ResetLibraryRetries()
     {
         using var transaction=db.BeginTransaction();

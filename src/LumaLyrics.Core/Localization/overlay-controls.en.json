@@ -1,0 +1,21 @@
+{
+  "单曲歌词偏移微调": "Adjust track lyric offset",
+  "悬浮歌词偏移微调": "Floating lyric offset controls",
+  "提前 0.5 秒": "Shift earlier by 0.5 s",
+  "提前 0.1 秒": "Shift earlier by 0.1 s",
+  "延后 0.1 秒": "Shift later by 0.1 s",
+  "延后 0.5 秒": "Shift later by 0.5 s",
+  "重置单曲偏移": "Reset track lyric offset",
+  "短暂器乐段隐藏阈值": "Hide after blank interval",
+  "不隐藏": "Never hide",
+  "5 秒": "5 s",
+  "8 秒": "8 s",
+  "10 秒": "10 s",
+  "15 秒": "15 s",
+  "30 秒": "30 s",
+  "液态光学折射（实验性）": "Liquid optical refraction (experimental)",
+  "启用后仅在本地显存读取悬浮窗背后画面用于实时折射与边缘色散，不保存或上传任何图像；受保护视频或系统受限时自动回退。": "Reads only the area behind the overlay in local GPU memory for real-time refraction and edge dispersion. Nothing is saved or uploaded; falls back automatically on protected video or unsupported systems.",
+  "真·液态光学折射 · 文字保持清晰": "Live liquid refraction · Crisp lyrics",
+  "受保护画面已回退至系统玻璃 · 文字保持清晰": "Protected content · Fell back to system glass",
+  "折射不可用，已回退至系统玻璃 · 文字保持清晰": "Refraction unavailable · Fell back to system glass"
+}

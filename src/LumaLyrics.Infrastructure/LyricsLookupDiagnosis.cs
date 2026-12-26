@@ -17,7 +17,8 @@ public static class LyricsLookupDiagnosis
             var top=candidates.Select(candidate=>MatchRules.Score(track,candidate)).MaxBy(match=>match.Score);
             string assessment=top is null ? $"reason={DescribeOutcome(track,candidates)}"
                 : FormattableString.Invariant($"score={top.Score:0.000} reason={top.Reason}");
-            string provider=chosen?.ProviderName switch{"LRCLIB"=>"LRCLIB","NetEase"=>"NetEase","Apple"=>"Apple",_=>"Other"};
+            string provider=chosen?.ProviderName switch{"LRCLIB"=>"LRCLIB","NetEase"=>"NetEase","Apple"=>"Apple",
+                "QqMusic"=>"QqMusic","Amll"=>"Amll",_=>"Other"};
             string label=chosen is null?"(none)":$"{provider} #{chosen.Id}";
             log.Debug(category,$"route={route} elapsedMs={Environment.TickCount64-started} candidates={candidates.Count} {assessment} chosen={label}");
         }

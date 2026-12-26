@@ -8,6 +8,8 @@ namespace LumaLyrics.App;
 
 public sealed class LibraryPanel:UserControl,IDisposable
 {
+    readonly StackPanel preferenceRows=new();
+    long preferenceRevision=-1;
     readonly PlaybackCoordinator coordinator;
     readonly TextBlock status=LibraryWorkspaceUi.Text(UiText.T("正在读取资料库…")),coverage=LibraryWorkspaceUi.Text(UiText.T("覆盖量按可靠原词和实际译文统计。")),total,timed,chinese;
     readonly ProgressBar progress=new(){Height=5,Minimum=0,Maximum=1,Margin=new(0,12,0,12)};
@@ -29,12 +31,39 @@ public sealed class LibraryPanel:UserControl,IDisposable
         LibraryWorkspaceUi.Button(actions,UiText.T("继续预缓存"),async()=>{if(!coordinator.Settings.OnlineLookup){status.Text=UiText.T("请先在常规设置开启联网查词。");return;}coordinator.Settings.AutoPrefetchLibrary=true;coordinator.SaveSettings();await coordinator.ResumeLibraryPrefetchAsync();},true);
         LibraryWorkspaceUi.Button(actions,UiText.T("暂停后台预缓存"),()=>{coordinator.Settings.AutoPrefetchLibrary=false;coordinator.SaveSettings();coordinator.PauseLibraryPrefetch();});
         LibraryWorkspaceUi.Button(actions,UiText.T("立即重试尚未缓存的歌曲"),async()=>{coordinator.Settings.AutoPrefetchLibrary=true;coordinator.SaveSettings();await coordinator.ResumeLibraryPrefetchAsync(true);});body.Children.Add(LibraryWorkspaceUi.Card(background));
+        var preferences=new StackPanel();
+        preferences.Children.Add(LibraryWorkspaceUi.Text(UiText.T("专辑来源偏好"),15,false));
+        preferences.Children.Add(preferenceRows);
+        body.Children.Add(LibraryWorkspaceUi.Card(preferences));
         body.Children.Add(LibraryWorkspaceUi.Text(UiText.T("优先使用通过检查的动态原词。只有符合录音的静态歌词时，先保存供显示，仍可重查。保留手动绑定。"),11));
         Loaded+=(_,_)=>{if(disposed)return;if(!subscribed){coordinator.Updated+=Refresh;subscribed=true;}stamp=null;Refresh();};Unloaded+=(_,_)=>Unsubscribe();Refresh();
     }
+    void RefreshPreferences()
+    {
+        if(!subscribed || preferenceRevision==coordinator.AlbumPreferenceRevision ||
+            !coordinator.TryGetAlbumSourcePreferences(out var items))return;
+        preferenceRevision=coordinator.AlbumPreferenceRevision;
+        preferenceRows.Children.Clear();
+        if(items.Count==0)preferenceRows.Children.Add(LibraryWorkspaceUi.Text(UiText.T("暂无已保存的专辑来源偏好。")));
+        foreach(var item in items.Take(20))preferenceRows.Children.Add(AlbumSourceUi.Row(coordinator,item,true));
+        if(items.Count<=20)return;
+        var rest=new StackPanel();
+        var more=new Expander{Header=UiText.F($"展开其余 {items.Count-20} 项"),Content=rest,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        ThemeManager.Bind(more,ForegroundProperty,"TextBrush");
+        more.Expanded+=(_,_)=>{
+            if(rest.Children.Count==0)
+                foreach(var item in items.Skip(20))rest.Children.Add(AlbumSourceUi.Row(coordinator,item,true));
+        };
+        preferenceRows.Children.Add(more);
+    }
+
     void Refresh()
     {
-        if(disposed)return;var lyrics=coordinator.LibraryStatus;var artwork=coordinator.ArtworkStatus;status.Text=UiText.Status(lyrics.ToString())+"\n\n"+UiText.Status(artwork.ToString());
+        if(disposed)return;
+        if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(Refresh);return;}
+        RefreshPreferences();
+        var lyrics=coordinator.LibraryStatus;var artwork=coordinator.ArtworkStatus;status.Text=UiText.Status(lyrics.ToString())+"\n\n"+UiText.Status(artwork.ToString());
         string next=$"{lyrics.Cached}:{lyrics.Total}:{artwork.Cached}:{coordinator.TranslationJobMessage}:{coordinator.WorkspaceResultsRevision}:{coordinator.OfflineMessage}:{coordinator.Settings.LibraryPath}";if(subscribed&&stamp!=next){bool refresh=stamp is null;stamp=next;_=ReadCoverage(refresh);}
         progress.Maximum=Math.Max(1,lyrics.Total+artwork.Total);progress.Value=lyrics.Cached+lyrics.Unavailable+lyrics.Errors+lyrics.Manual+artwork.Cached+artwork.Unavailable+artwork.Errors;
     }

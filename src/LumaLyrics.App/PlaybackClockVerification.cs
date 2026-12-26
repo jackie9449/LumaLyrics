@@ -100,6 +100,9 @@ public sealed partial class PlaybackCoordinator
     internal void QueueClockVerificationSnapshot(PlaybackSnapshot? snapshot)
     {
         if(!Environment.GetCommandLineArgs().Contains("--verify-ui"))throw new InvalidOperationException("Clock fixtures require isolated UI verification.");
-        QueueSnapshot(snapshot);
+        // The isolated clock fixture supplies synthetic capture timestamps without
+        // a GSMTC manager. Deliver through the same Dispatcher/Receive boundary;
+        // actual-source identity and stale-delivery rejection are tested separately.
+        dispatcher.BeginInvoke(()=>Receive(snapshot));
     }
 }

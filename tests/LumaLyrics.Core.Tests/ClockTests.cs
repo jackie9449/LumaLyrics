@@ -8,6 +8,19 @@ public sealed class TestTime : TimeProvider
 }
 public class ClockTests
 {
+    [Fact]
+    public void EvidenceExpiryDeadlineUsesExactRemainingAgeAndStopsWhenPaused()
+    {
+        var t=new TestTime();var c=new PlaybackClock(t);
+        c.Update(Snapshot(t,10000,timeline:t.Utc.AddSeconds(-89)));
+        Assert.Equal(1001L,c.EvidenceExpiryDelayMs);
+        t.Advance(1000); Assert.NotNull(c.PositionMs); Assert.Equal(1L,c.EvidenceExpiryDelayMs);
+        t.Advance(1); Assert.Null(c.PositionMs); Assert.Null(c.EvidenceExpiryDelayMs);
+        c.Update(Snapshot(t,12000)); Assert.Equal(90001L,c.EvidenceExpiryDelayMs);
+        c.Update(Snapshot(t,12000,PlayState.Paused)); Assert.Null(c.EvidenceExpiryDelayMs);
+        c.Invalidate(); Assert.Null(c.EvidenceExpiryDelayMs);
+    }
+
     [Theory]
     [InlineData(PlayState.Playing,11000)]
     [InlineData(PlayState.Paused,10000)]

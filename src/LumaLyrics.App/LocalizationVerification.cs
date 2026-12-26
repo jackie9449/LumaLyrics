@@ -10,6 +10,12 @@ namespace LumaLyrics.App;
 
 public partial class MainWindow
 {
+    static bool LabelsFit(DependencyObject root)=>Descendants<Button>(root).Where(b=>b.IsVisible && b.Content is string && b.ActualWidth>0).All(b=>
+    {
+        var text=new FormattedText((string)b.Content,UiText.Culture,FlowDirection.LeftToRight,new Typeface(b.FontFamily,b.FontStyle,b.FontWeight,b.FontStretch),b.FontSize,Brushes.Black,VisualTreeHelper.GetDpi(b).PixelsPerDip);
+        return text.WidthIncludingTrailingWhitespace<=b.ActualWidth+1;
+    });
+
     async Task VerifyLocalizationAsync(string directory,Dictionary<string,object?> checks)
     {
         string language=UiText.Language,theme=settings.UiTheme;
@@ -18,11 +24,6 @@ public partial class MainWindow
         const string lyrics="[00:00]播放\n[00:12]设置\n[00:24]Original lyric · 歌詞 · 日本語 🌙\n[00:36]\n[00:48]A quiet light";
         async Task Settle(){await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);await Task.Delay(75);UpdateLayout();}
         Rect Bounds(FrameworkElement item,Visual relative)=>item.TransformToAncestor(relative).TransformBounds(new Rect(item.RenderSize));
-        bool LabelsFit(DependencyObject root)=>Descendants<Button>(root).Where(b=>b.IsVisible && b.Content is string && b.ActualWidth>0).All(b=>
-        {
-            var text=new FormattedText((string)b.Content,UiText.Culture,FlowDirection.LeftToRight,new Typeface(b.FontFamily,b.FontStyle,b.FontWeight,b.FontStretch),b.FontSize,Brushes.Black,VisualTreeHelper.GetDpi(b).PixelsPerDip);
-            return text.WidthIncludingTrailingWhitespace<=b.ActualWidth+1;
-        });
         try
         {
             settings.OnlineLookup=false;settings.AutoPrefetchLibrary=false;

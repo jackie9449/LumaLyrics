@@ -13,6 +13,9 @@
     <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <Grid Background="Transparent" MouseLeftButtonDown="TitleBarPressed" Margin="14,0,8,0">
      <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="◒" Foreground="{DynamicResource AccentBrush}" FontSize="18" Margin="8,0,9,0"/><TextBlock Text="{local:Loc Text='浮光歌词'}" Foreground="{DynamicResource MutedBrush}" FontSize="11" VerticalAlignment="Center"/><TextBlock x:Name="BrandLatinSuffix" Text=" /  LumaLyrics" Foreground="{DynamicResource MutedBrush}" Opacity=".65" FontSize="10" VerticalAlignment="Center"/></StackPanel>
+     <Border x:Name="BackgroundTaskBar" Visibility="Collapsed" Margin="220,0,150,0" MaxWidth="720" VerticalAlignment="Center" BorderThickness="1" BorderBrush="{DynamicResource BorderBrush}" CornerRadius="{DynamicResource ControlRadius}" Padding="9,3">
+      <DockPanel><ProgressBar x:Name="BackgroundTaskFraction" DockPanel.Dock="Right" Width="60" Height="5" Maximum="1" Margin="8,0,0,0"/><TextBlock x:Name="BackgroundTaskText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Foreground="{DynamicResource MutedBrush}"/></DockPanel>
+     </Border>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
       <Button Content="&#xE921;" ContentTemplate="{StaticResource CaptionIconTemplate}" Style="{StaticResource IconButton}" ToolTip="{local:Loc Text='最小化'}" AutomationProperties.Name="{local:Loc Text='最小化'}" Click="MinimizeClicked" Height="32" Margin="0,4"/>
       <Button Content="&#xE922;" ContentTemplate="{StaticResource CaptionIconTemplate}" Style="{StaticResource IconButton}" ToolTip="{local:Loc Text='最大化或还原'}" AutomationProperties.Name="{local:Loc Text='最大化或还原'}" Click="MaximizeClicked" Height="32" Margin="0,4"/>
@@ -37,7 +40,7 @@
      <Grid x:Name="LyricsPage" Margin="28,14,30,18">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Grid x:Name="PlaybackHeader" MaxWidth="2080" Margin="0,0,0,20"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><Button Content="{Binding LibraryLabel}" Click="LibraryClicked" ToolTip="{Binding Library}" FontSize="11" Padding="13,9"/><Button x:Name="OverlayToggle" Content="{local:Loc Text='桌面歌词'}" Click="ToggleOverlayClicked" ToolTip="Ctrl + Alt + L" Style="{StaticResource PrimaryButton}" FontSize="11" Padding="15,9" Margin="0"/></StackPanel>
+       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="ImmersiveLyricsButton" Content="{local:Loc Text='沉浸歌词'}" ToolTip="{local:Loc Text='打开独立沉浸歌词窗口'}" Click="ImmersiveLyricsClicked" FontSize="11" Padding="13,9"/><Button x:Name="AlbumPrecacheButton" Content="{local:Loc Text='预缓存本专辑'}" Click="AlbumPrecacheClicked" FontSize="11" Padding="13,9" ToolTip="{local:Loc Text='预缓存本机资料库已确认的当前专辑原词与现有译文'}"/><Button Content="{Binding LibraryLabel}" Click="LibraryClicked" ToolTip="{Binding Library}" FontSize="11" Padding="13,9"/><Button x:Name="OverlayToggle" Content="{local:Loc Text='桌面歌词'}" Click="ToggleOverlayClicked" ToolTip="Ctrl + Alt + L" Style="{StaticResource PrimaryButton}" FontSize="11" Padding="15,9" Margin="0"/></StackPanel>
       </Grid>
       <Grid x:Name="Body" Grid.Row="1" MaxWidth="2080">
        <Grid.ColumnDefinitions><ColumnDefinition x:Name="InfoColumn" Width="248"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="PlaybackQueueColumn" Width="296"/></Grid.ColumnDefinitions>
@@ -87,9 +90,36 @@
          <Border Height="2" Width="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="28,0,0,0" Background="{DynamicResource AccentBrush}" Visibility="{DynamicResource HeaderRuleVisibility}" IsHitTestVisible="False"/>
          <Border CornerRadius="{DynamicResource PanelRadius}" IsHitTestVisible="False" Opacity="{DynamicResource SurfaceSheenOpacity}" Background="{DynamicResource SheenBrush}"/>
          <Grid x:Name="LyricContent" Margin="30,22,30,20">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-          <TextBlock Text="{local:Loc Text='歌词'}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <Grid Grid.Row="1" Margin="0,12,0,0">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="{local:Loc Text='歌词'}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" x:Name="ManualTranslationSearchButton" Content="{local:Loc Text='搜译文'}" Click="SearchTranslationClicked" FontSize="11" Padding="9,4" Margin="0"/>
+          </Grid>
+          <StackPanel Grid.Row="1">
+            <Border x:Name="AlbumPreferenceBar" Visibility="Collapsed" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="7,2" Margin="0,4,0,0">
+              <DockPanel>
+                <Button x:Name="AlbumPreferenceAction" DockPanel.Dock="Right" Content="{local:Loc Text='清除'}" Click="ClearPreferenceClicked" FontSize="11" Padding="8,3" Margin="6,0,0,0"/>
+                <TextBlock x:Name="AlbumPreferenceText" VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+              </DockPanel>
+            </Border>
+            <Border x:Name="AlbumApplyProgressBar" Visibility="Collapsed" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="7,2" Margin="0,4,0,0">
+              <DockPanel>
+                <Button x:Name="AlbumApplyProgressAction" DockPanel.Dock="Right" Content="{local:Loc Text='停止'}" Click="AlbumProgressClicked" FontSize="11" Padding="8,3" Margin="6,0,0,0"/>
+                <Button x:Name="AlbumApplyRetryAction" DockPanel.Dock="Right" Content="{local:Loc Text='重试失败'}" Click="AlbumRetryClicked" Visibility="Collapsed" FontSize="11" Padding="8,3" Margin="6,0,0,0"/>
+                <ProgressBar x:Name="AlbumFraction" DockPanel.Dock="Right" Width="54" Height="5" Maximum="1" Margin="6,0,0,0"/>
+                <TextBlock x:Name="AlbumApplyProgressText" VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+              </DockPanel>
+            </Border>
+            <Border x:Name="AlbumResumeBar" Visibility="Collapsed" Background="{DynamicResource RaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{DynamicResource ControlRadius}" Padding="7,2" Margin="0,4,0,0">
+              <DockPanel>
+                <Button x:Name="AlbumResumeDiscardAction" DockPanel.Dock="Right" Content="{local:Loc Text='放弃'}" Click="AlbumResumeDiscardClicked" FontSize="11" Padding="8,3" Margin="6,0,0,0"/>
+                <Button x:Name="AlbumResumeContinueAction" DockPanel.Dock="Right" Content="{local:Loc Text='继续'}" Click="AlbumResumeContinueClicked" Style="{StaticResource PrimaryButton}" FontSize="11" Padding="8,3" Margin="6,0,0,0"/>
+                <TextBlock x:Name="AlbumResumeText" VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+              </DockPanel>
+            </Border>
+          </StackPanel>
+          <Grid Grid.Row="2" Margin="0,12,0,0">
            <ScrollViewer x:Name="LyricsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseWheel="ManualScroll" ScrollChanged="LyricsScrollChanged">
             <ScrollViewer.OpacityMask>
              <LinearGradientBrush StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
@@ -104,7 +134,7 @@
            <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="390" Margin="14,0">
             <Border Width="62" Height="62" CornerRadius="22" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center" Margin="0,0,0,22"><Viewbox Width="26" Height="26" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center"><Grid Width="24" Height="24"><Path Data="{StaticResource NavLyricsIcon}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.85" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Grid></Viewbox></Border>
             <TextBlock Text="{local:Loc Text='等待播放'}" FontSize="25" FontWeight="SemiBold" TextAlignment="Center"/>
-            <TextBlock x:Name="EmptyHint" Text="{local:Loc Text='打开 Apple Music，播放你喜欢的歌'}" FontSize="12" Foreground="{DynamicResource MutedBrush}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="23" Margin="0,15,0,23"/>
+            <TextBlock x:Name="EmptyHint" Text="{local:Loc Text='打开播放器，播放你喜欢的歌'}" FontSize="12" Foreground="{DynamicResource MutedBrush}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="23" Margin="0,15,0,23"/>
             <Button Content="{local:Loc Text='＋  导入本地歌词'}" Click="ImportClicked" HorizontalAlignment="Center" Style="{StaticResource PrimaryButton}" Padding="19,11" Margin="0"/>
             <TextBlock Text="{local:Loc Text='也可以拖入 LRC / TXT 文件'}" FontSize="10" Foreground="{DynamicResource MutedBrush}" TextAlignment="Center" Margin="0,15,0,0"/>
            </StackPanel>

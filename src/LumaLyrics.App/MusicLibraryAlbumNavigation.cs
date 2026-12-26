@@ -16,6 +16,7 @@ internal sealed partial class MusicLibraryView
     readonly Button playAlbumButton=new(){Content=UiText.T("▷ 播放专辑"),Padding=new(14,8,14,8),Margin=new(0,0,8,0)};
     MusicLibraryAlbumView albumShelf=null!;
     IReadOnlyList<MusicAlbum> albumGroups=[];
+    NormalizedLibrarySearchIndex<MusicAlbum>? albumSearch;int albumSongCount;
     MusicAlbum? selectedAlbum;
     StackPanel headingCopy=null!;Border detailCover=null!;
     HashSet<string>? albumSongKeys;
@@ -42,9 +43,9 @@ internal sealed partial class MusicLibraryView
         detailCover=new ArtworkFrame{Width=96,Height=96,Margin=new(0,0,18,0),Child=albumImage};ThemeManager.Bind(detailCover,Border.BackgroundProperty,"ArtworkBrush");ThemeManager.Bind(detailCover,Border.CornerRadiusProperty,"DetailArtworkRadius");Grid.SetColumn(detailCover,0);detail.Children.Add(detailCover);
         var text=new StackPanel{VerticalAlignment=VerticalAlignment.Center};text.Children.Add(albumTitle);text.Children.Add(albumArtist);text.Children.Add(albumSummary);albumArtist.TextTrimming=albumSummary.TextTrimming=TextTrimming.CharacterEllipsis;ThemeManager.Bind(albumArtist,TextBlock.ForegroundProperty,"MutedBrush");ThemeManager.Bind(albumSummary,TextBlock.ForegroundProperty,"MutedBrush");Grid.SetColumn(text,1);detail.Children.Add(text);SizeChanged+=(_,_)=>SizeAlbumHeader();UpdateAlbumSurface();
     }
-    void RefreshAlbumGroups(IReadOnlyList<MusicLibrarySong> items)
+    void RefreshAlbumGroups(IReadOnlyList<MusicAlbum> groups,NormalizedLibrarySearchIndex<MusicAlbum> index,int count)
     {
-        string? previous=selectedAlbum?.Key;albumGroups=MusicLibraryAlbums.Group(items);albumRevision++;
+        string? previous=selectedAlbum?.Key;albumGroups=groups;albumSearch=index;albumSongCount=count;albumRevision++;
         if(previous is not null){selectedAlbum=albumGroups.FirstOrDefault(a=>a.Key==previous);albumSongKeys=selectedAlbum?.Songs.Select(s=>s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);if(selectedAlbum is null)showAlbumShelf=true;else UpdateAlbumHeader(selectedAlbum);}
     }
     internal void ShowAllSongs()
@@ -72,7 +73,7 @@ internal sealed partial class MusicLibraryView
     }
     void UpdateAlbumHeader(MusicAlbum album)
     {
-        albumTitle.Text=LocalizedAlbumLabels.Title(album);albumArtist.Text=LocalizedAlbumLabels.Artist(album);albumSummary.Text=UiText.Status(album.Summary)+UiText.T(" · 选择歌曲或播放整张专辑");albumImage.Source=album.CoverPaths.Select(p=>albumCovers.Get(p)).FirstOrDefault(i=>i is not null);playAlbumButton.IsEnabled=album.CanPlay && playAlbum is not null;
+        albumTitle.Text=LocalizedAlbumLabels.Title(album);albumArtist.Text=LocalizedAlbumLabels.Artist(album);albumSummary.Text=UiText.Status(album.Summary)+UiText.T(" · 选择歌曲或播放整张专辑");albumImage.Source=album.CoverPaths.Select(p=>albumCovers.Get(p)).FirstOrDefault(i=>i is not null);playAlbumButton.IsEnabled=NativePlaybackAvailable && album.CanPlay && playAlbum is not null;
     }
     void UpdateAlbumSurface()
     {
@@ -95,10 +96,10 @@ internal sealed partial class MusicLibraryView
         string stamp=search.Text+"\0"+sort.SelectedIndex+"\0"+albumRevision;
         if(stamp!=shelfFilterStamp)
         {
-            var matching=albumGroups.Where(a=>a.Matches(search.Text));matching=sort.SelectedIndex==1?matching.OrderBy(a=>a.Artist,StringComparer.CurrentCultureIgnoreCase).ThenBy(a=>a.Title,StringComparer.CurrentCultureIgnoreCase):matching.OrderBy(a=>a.Title,StringComparer.CurrentCultureIgnoreCase).ThenBy(a=>a.Artist,StringComparer.CurrentCultureIgnoreCase);
+            IEnumerable<MusicAlbum> matching=albumSearch?.Find(search.Text)??albumGroups;matching=sort.SelectedIndex==1?matching.OrderBy(a=>a.Artist,StringComparer.CurrentCultureIgnoreCase).ThenBy(a=>a.Title,StringComparer.CurrentCultureIgnoreCase):matching.OrderBy(a=>a.Title,StringComparer.CurrentCultureIgnoreCase).ThenBy(a=>a.Artist,StringComparer.CurrentCultureIgnoreCase);
             albumShelf.SetAlbums(matching.ToArray());shelfFilterStamp=stamp;
         }
-        count.Text=UiText.F($"{albumShelf.Albums.Count:N0} / {albumGroups.Count:N0} 张专辑 · {albumGroups.Sum(a=>a.Songs.Count):N0} 首歌曲");
+        count.Text=UiText.F($"{albumShelf.Albums.Count:N0} / {albumGroups.Count:N0} 张专辑 · {albumSongCount:N0} 首歌曲");
         empty.Text=albumGroups.Count==0?UiText.T("音乐库还在等第一张专辑。\n打开 Apple Music 完成同步，或在缓存管理中选择资料库。"):UiText.T("没有找到匹配的专辑\n试试专辑名、艺人或其中的歌曲。");empty.Visibility=albumShelf.Albums.Count==0?Visibility.Visible:Visibility.Collapsed;
     }
 }

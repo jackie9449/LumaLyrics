@@ -5,17 +5,20 @@ namespace LumaLyrics.App;
 
 internal sealed record LibraryPlayResult(bool Confirmed,string Message,bool ActivateWindow=true);
 
-internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,Action<string,object?>? trace=null,TimeSpan? confirmationDelay=null,AppLog? log=null,
+internal sealed partial class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,Action<string,object?>? trace=null,TimeSpan? confirmationDelay=null,AppLog? log=null,
     AppleMusicLibraryHandoff.DiagnosticStep? diagnosticStep=null)
 {
     int pending;
+    PlaybackCoordinator SharedQueueCoordinator=>coordinator;
     readonly object selectionGate=new();
     CancellationTokenSource? selecting;
     internal bool IsBusy=>Volatile.Read(ref pending)>0;
     internal event Action? HandoffCompleted;
     internal async Task<(LumaLyrics.Core.LyricsOcrObservation Observation,NativeLyricsCapture Capture)> CaptureLyricsReviewAsync(Track track,LyricsDocument original,bool image,CancellationToken token)
     {
-        Interlocked.Increment(ref pending);
+        if(!coordinator.CanReviewNativeApple)throw new InvalidOperationException(UiText.T("原词校对仅支持已连接的 Apple Music。"));
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,coordinator.PlayerPreferenceToken);token=linked.Token;
+        BeginHandoff();
         try
         {
             await coordinator.Source.RefreshAsync().WaitAsync(token);var before=coordinator.Source.Latest;
@@ -25,7 +28,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
             var capture=await AppleMusicLibraryHandoff.CaptureLyricsAsync(track,image,token,trace);
             var recognized=image?await LumaLyrics.Windows.LocalLyricsOcr.RecognizeAsync(capture.Image!,language,token):new LumaLyrics.Windows.LocalOcrResult("native-accessibility",capture.NativeLines);
             await coordinator.Source.RefreshAsync().WaitAsync(token);var after=coordinator.Source.Latest;
-            if(after is null || !MusicLibraryPlayback.IsRequestedRecording(track,after.Track) || coordinator.Document is not { } current || TranslationAlignment.Hash(current.Raw)!=TranslationAlignment.Hash(original.Raw))throw new InvalidOperationException(UiText.T("采集期间录音或原词已变化，本次校对未保存。"));
+            if(after is null || !PlaybackSeeking.SameRecording(before,after) || !coordinator.CanReviewNativeApple || !MusicLibraryPlayback.IsRequestedRecording(track,after.Track) || coordinator.Document is not { } current || TranslationAlignment.Hash(current.Raw)!=TranslationAlignment.Hash(original.Raw))throw new InvalidOperationException(UiText.T("采集期间录音或原词已变化，本次校对未保存。"));
             if(recognized.Lines.Count==0)throw new InvalidOperationException(UiText.T("没有识别出可比较的文字，未保存空白记录。"));
             return (new(track,TranslationAlignment.Hash(original.Raw),capture.CapturedUtc,before.PositionMs,recognized.Language,capture.Bounds,recognized.Lines),capture);
         }
@@ -34,7 +37,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
             log?.Warn("AppleMusic",$"{nameof(CaptureLyricsReviewAsync)} failed ({ex.GetType().Name}).");
             throw;
         }
-        finally{Interlocked.Decrement(ref pending);HandoffCompleted?.Invoke();}
+        finally{EndHandoff();}
     }
     internal async Task<MusicQueueSnapshot> ReadQueueAsync(CancellationToken token)
     {
@@ -58,7 +61,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
         var result=await PlaybackSeeking.ExecuteAsync(expected,target,async readToken=>
         {
             await coordinator.Source.RefreshAsync().WaitAsync(readToken);return coordinator.Source.Latest;
-        },(before,position,commandToken)=>before.CanSeek?coordinator.Source.SeekAsync(before,position,commandToken):AppleMusicLibraryHandoff.SeekControlAsync(before,()=>coordinator.Source.Latest,position,commandToken,trace),requestToken,nativeSeek);
+        },(before,position,commandToken)=>before.CanSeek?coordinator.Source.SeekAsync(before,position,commandToken):AppleMusicLibraryHandoff.SeekControlAsync(before,()=>coordinator.Source.Latest,position,commandToken,trace),requestToken,nativeSeek && PlaybackSessions.IsApple(expected.SessionId));
         return new(result.Confirmed,result.Message,false);
     },token);
     internal Task<LibraryPlayResult> ReorderQueueAsync(MusicQueueMove move,CancellationToken token)=>RunSelectionAsync(async (context,requestToken)=>
@@ -72,7 +75,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
             while(true)
             {
                 var queue=await AppleMusicLibraryHandoff.ReadQueueAsync(timeout.Token,trace,context);await coordinator.Source.RefreshAsync().WaitAsync(timeout.Token);var current=coordinator.Source.Latest;
-                if(MusicPlaybackQueue.ConfirmsMove(move,queue) && current is not null && current.Status==before.Status && MusicLibraryPlayback.IsRequestedRecording(before.Track,current.Track))return new(true,UiText.T("已调整播放顺序，当前歌曲继续播放"));
+                if(MusicPlaybackQueue.ConfirmsMove(move,queue) && current is not null && PlaybackSeeking.SameRecording(before,current) && current.Status==before.Status && MusicLibraryPlayback.IsRequestedRecording(before.Track,current.Track))return new(true,UiText.T("已调整播放顺序，当前歌曲继续播放"));
                 await Task.Delay(250,timeout.Token);
             }
         }
@@ -81,14 +84,16 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
     },token);
     async Task<LibraryPlayResult> RunSelectionAsync(Func<AppleMusicLibraryHandoff.HandoffContext,CancellationToken,Task<LibraryPlayResult>> action,CancellationToken token,[CallerMemberName] string operation="")
     {
-        using var current=CancellationTokenSource.CreateLinkedTokenSource(token);
+        if(operation!=nameof(SeekAsync) && !coordinator.CanUseNativeApple)
+            return NativeUnavailable();
+        using var current=CancellationTokenSource.CreateLinkedTokenSource(token,coordinator.PlayerPreferenceToken);
         lock(selectionGate){selecting?.Cancel();selecting=current;}
         try{return await RunCommandAsync(context=>action(context,current.Token),current.Token,operation);}
         finally{lock(selectionGate){if(ReferenceEquals(selecting,current))selecting=null;}}
     }
     async Task<LibraryPlayResult> RunCommandAsync(Func<AppleMusicLibraryHandoff.HandoffContext,Task<LibraryPlayResult>> action,CancellationToken token,[CallerMemberName] string operation="")
     {
-        Interlocked.Increment(ref pending);var context=new AppleMusicLibraryHandoff.HandoffContext(operation, diagnosticStep);LibraryPlayResult? result=null;bool minimized=false;
+        BeginHandoff();var context=new AppleMusicLibraryHandoff.HandoffContext(operation, diagnosticStep);LibraryPlayResult? result=null;bool minimized=false;
         try
         {
             try
@@ -103,7 +108,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
                     minimized=await AppleMusicLibraryHandoff.CompleteHandoffWindowAsync(context,result?.Confirmed==true && !token.IsCancellationRequested,trace);
                     context.ReportStep(token.IsCancellationRequested ? "handoffCancelled" : result?.Confirmed == true ? "handoffConfirmed" : "handoffUnconfirmed");
                 }
-                finally{Interlocked.Decrement(ref pending);HandoffCompleted?.Invoke();}
+                finally{EndHandoff();}
             }
             token.ThrowIfCancellationRequested();
             if(!result.Confirmed)log?.Warn("AppleMusic",$"{operation} was not confirmed.");
@@ -115,7 +120,12 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
             throw;
         }
     }
-    internal Task<LibraryPlayResult> InsertNextAsync(MusicLibrarySong song,CancellationToken token)=>RunCommandAsync(async context=>
+    static LibraryPlayResult NativeUnavailable()=>new(false,UiText.T("当前播放器不支持 Apple Music 原生操作，请先切换播放器。"),false);
+    internal async Task<LibraryPlayResult> InsertNextAsync(MusicLibrarySong song,CancellationToken token)
+    {
+        if(!coordinator.CanUseNativeApple)return NativeUnavailable();
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,coordinator.PlayerPreferenceToken);token=linked.Token;
+        return await RunCommandAsync(async context=>
     {
         var before=await AppleMusicLibraryHandoff.ReadQueueAsync(token,trace,context);
         string? failure=await AppleMusicLibraryHandoff.InsertNextAsync(song,token,context,trace);
@@ -135,6 +145,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
         catch(OperationCanceledException) when(!token.IsCancellationRequested){}
         return new(false,UiText.T("已发送插播请求，暂未确认下一首。请刷新播放列表查看。"));
     },token);
+    }
     internal Task<LibraryPlayResult> PlayAsync(MusicLibrarySong song,CancellationToken token)=>RunSelectionAsync(async (context,requestToken)=>
     {
         string? failure=await AppleMusicLibraryHandoff.SelectAsync(song,requestToken,context,trace);
@@ -166,7 +177,7 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
                 var queue=await AppleMusicLibraryHandoff.ReadQueueAsync(confirmation.Token,trace,context);
                 var actualModes=await AppleMusicLibraryHandoff.ReadPlaylistModesAsync(confirmation.Token,context);
                 await coordinator.Source.RefreshAsync().WaitAsync(confirmation.Token);var actual=coordinator.Source.Latest;
-                if(actualModes==modes && MusicPlaylistContinuation.Confirms(request,actualModes,queue) && actual is {Status:PlayState.Playing} && actual.CapturedUtc>=queue.CapturedUtc
+                if(actualModes==modes && MusicPlaylistContinuation.Confirms(request,actualModes,queue) && actual is {Status:PlayState.Playing} && PlaybackSessions.IsApple(actual.SessionId) && actual.CapturedUtc>=queue.CapturedUtc
                     && MusicPlaylistContinuation.MatchesCurrent(request,actualModes,actual.Track))return playback;
                 await Task.Delay(250,confirmation.Token);
             }
@@ -207,10 +218,12 @@ internal sealed class AppleMusicPlaybackBridge(PlaybackCoordinator coordinator,A
                 trace?.Invoke("confirmationStillPending",new{minimized=AppleMusicLibraryHandoff.HandoffWindowMinimized(context),actual=coordinator.Source.Latest});
                 await Task.Delay(latency/2,readToken);
             }
-            string? appleSession=coordinator.Source.SessionIds.FirstOrDefault(id=>id.Contains("AppleMusic",StringComparison.OrdinalIgnoreCase));
-            if(appleSession is null){await coordinator.Source.ReconnectAsync().WaitAsync(readToken);appleSession=coordinator.Source.SessionIds.FirstOrDefault(id=>id.Contains("AppleMusic",StringComparison.OrdinalIgnoreCase));}
-            if(appleSession is not null && coordinator.Source.SelectedId!=appleSession)await coordinator.Source.SelectAsync(appleSession).WaitAsync(readToken);
-            await coordinator.Source.RefreshAsync().WaitAsync(readToken);return coordinator.Source.Latest;
+            // Automatic selection already prioritizes Apple Music. Never rewrite an
+            // explicit player preference or accept a different player's same-titled song.
+            readToken.ThrowIfCancellationRequested();
+            await coordinator.Source.RefreshAsync().WaitAsync(readToken);
+            var actual=coordinator.Source.Latest;
+            return actual is not null && PlaybackSessions.IsApple(actual.SessionId) && coordinator.CanUseNativeApple?actual:null;
         }
         bool confirmed=await MusicPlaybackConfirmation.WaitAsync(Read,matches,issued,token);
         context.ReportStep(confirmed ? "playbackConfirmed" : "playbackUnconfirmed");

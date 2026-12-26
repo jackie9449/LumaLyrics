@@ -70,6 +70,29 @@ public partial class MainWindow
             var failure=Descendants<TextBlock>(scroll).Single(label=>label.Text==UiText.T("剪贴板暂不可用，请重试。"));
             checks[$"embedded.{theme.Id}.clipboardFailure"]=await FitsWhenScrolledTo(failure);
             checks[$"embedded.{theme.Id}.logBounds"]=await FitsWhenScrolledTo(issues);
+            var filtered=page.FilteredLogs??throw new InvalidOperationException("Missing diagnostic log search");
+            string query=$"Synthetic filtered {theme.Id}";
+            store.Logger.Info("Verification",query+" info");
+            store.Logger.Warn("Verification",query+" path=X:\\private test folder\\personal.log");
+            store.Logger.Warn("Verification",query+" final safe line");
+            filtered.MinimumLevel.SelectedIndex=(int)AppLogLevel.Warn+1;
+            filtered.Keyword.Text=query;
+            checks[$"embedded.{theme.Id}.filteredDirty"]=!filtered.CopyButton.IsEnabled && !filtered.ExportButton.IsEnabled;
+            filtered.SearchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string visible=filtered.Preview.Text;
+            checks[$"embedded.{theme.Id}.filteredSearch"]=visible.Contains("final safe line") &&
+                visible.Contains("[redacted]") && !visible.Contains("private test folder") && !visible.Contains(" info") &&
+                filtered.CopyButton.IsEnabled && filtered.ExportButton.IsEnabled;
+            string? copied=null,exported=null;
+            page.CopyText=value=>copied=value;
+            filtered.SaveText=value=>{exported=value;return true;};
+            filtered.CopyButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            filtered.ExportButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            checks[$"embedded.{theme.Id}.filteredExport"]=copied==visible && exported==visible;
+            checks[$"embedded.{theme.Id}.filteredBounds"]=await FitsWhenScrolledTo(filtered.FileSelector) &&
+                await FitsWhenScrolledTo(filtered.Keyword) && await FitsWhenScrolledTo(filtered.Preview) &&
+                await FitsWhenScrolledTo(filtered.ExportButton);
+            VisualVerification.Save((FrameworkElement)Content,Path.Combine(directory,$"embedded-filtered-log-{theme.Id}.png"),true);
             VisualVerification.Save((FrameworkElement)Content,Path.Combine(directory,$"embedded-log-{theme.Id}.png"),true);
             ShowLyricsPage();
             checks[$"embedded.{theme.Id}.return"]=LyricsPage.IsVisible && embeddedPageHost.Content is null;

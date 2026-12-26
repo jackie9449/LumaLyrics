@@ -29,6 +29,14 @@ public static class MusicLibraryAlbums
         if(song.AlbumPersistentId is {Length:>0} id && id.Any(c=>c!='0'))return album+"\0id:"+Identity(id);
         return string.IsNullOrWhiteSpace(song.AlbumArtist)?album+"\0artist:"+Identity(song.Artist):album;
     }
+    public static MusicAlbum? ResolveForTrack(IReadOnlyList<MusicLibrarySong> songs,LumaLyrics.Core.Track current)
+    {
+        current=LumaLyrics.Core.TrackMetadata.FromAppleSession(current);
+        if(string.IsNullOrWhiteSpace(current.Album) || string.IsNullOrWhiteSpace(current.Artist) || string.IsNullOrWhiteSpace(current.Title))return null;
+        var matches=Group(songs).Where(album=>album.Songs.Any(song=>Identity(song.Album)==Identity(current.Album) && MusicLibraryPlayback.IsRequestedRecording(song.Track,current))).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
+
     public static IReadOnlyList<MusicAlbum> Group(IReadOnlyList<MusicLibrarySong> songs)=>songs.GroupBy(Key,StringComparer.Ordinal).Select(group=>
     {
         var tracks=group.OrderBy(s=>s.Title,StringComparer.CurrentCultureIgnoreCase).ThenBy(s=>s.Key,StringComparer.Ordinal).ToArray();

@@ -19,6 +19,8 @@ internal sealed partial class MusicLibraryView
     readonly TextBlock playlistSummary=new(){FontSize=12,Margin=new(0,8,0,12),TextTrimming=TextTrimming.CharacterEllipsis};
     readonly Button playlistPlay=new(){Content=UiText.T("▷ 播放歌单"),Padding=new(14,8,14,8),Margin=new(0,0,8,0)};
     IReadOnlyList<MusicPlaylist> playlists=[];
+    NormalizedLibrarySearchIndex<MusicPlaylist>? playlistSearch;
+    NormalizedLibrarySearchIndex<PlaylistTrack>? playlistTrackSearch;MusicPlaylist? indexedPlaylist;
     MusicPlaylist? selectedPlaylist;
     bool showingPlaylists;
     string playlistQuery="",beforePlaylistQuery="";
@@ -67,16 +69,16 @@ internal sealed partial class MusicLibraryView
     DataTemplate PlaylistTrackTemplate()
     {
         var row=new FrameworkElementFactory(typeof(DockPanel));row.SetValue(HeightProperty,64d);row.SetValue(MarginProperty,new Thickness(8,0,10,0));
-        var playButton=new FrameworkElementFactory(typeof(Button));playButton.SetValue(ContentControl.ContentProperty,"▷");playButton.SetValue(WidthProperty,40d);playButton.SetValue(HeightProperty,36d);playButton.SetValue(MarginProperty,new Thickness(10,0,0,0));playButton.SetValue(DockPanel.DockProperty,Dock.Right);playButton.SetBinding(IsEnabledProperty,new Binding("CanContinue"));playButton.SetValue(ToolTipProperty,UiText.T("从这首继续播放歌单"));playButton.SetBinding(AutomationProperties.NameProperty,new Binding("Song.Title"){StringFormat=UiText.T("从这首继续 · {0}")});
+        var playButton=new FrameworkElementFactory(typeof(Button));playButton.SetValue(ContentControl.ContentProperty,"▷");playButton.SetValue(WidthProperty,40d);playButton.SetValue(HeightProperty,36d);playButton.SetValue(MarginProperty,new Thickness(10,0,0,0));playButton.SetValue(DockPanel.DockProperty,Dock.Right);playButton.SetBinding(IsEnabledProperty,NativeActionBinding("CanContinue",this));playButton.SetValue(ToolTipProperty,UiText.T("从这首继续播放歌单"));playButton.SetBinding(AutomationProperties.NameProperty,new Binding("Song.Title"){StringFormat=UiText.T("从这首继续 · {0}")});
         playButton.AddHandler(Button.ClickEvent,new RoutedEventHandler((_,e)=>{e.Handled=true;if((e.Source as FrameworkElement)?.DataContext is PlaylistTrack row)BeginContinuePlaylist(row);}));row.AppendChild(playButton);
         var duration=PlaylistLabel("Song.Duration",12,"MutedBrush");duration.SetValue(DockPanel.DockProperty,Dock.Right);duration.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);row.AppendChild(duration);
         var number=PlaylistLabel("Number",12,"MutedBrush");number.SetValue(WidthProperty,44d);number.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);row.AppendChild(number);
         var text=new FrameworkElementFactory(typeof(StackPanel));text.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);text.AppendChild(PlaylistLabel("Song.Title",14,"TextBrush"));var artist=PlaylistLabel("Song.Artist",11,"MutedBrush");artist.SetValue(MarginProperty,new Thickness(0,6,0,0));text.AppendChild(artist);row.AppendChild(text);return new(){VisualTree=row};
     }
-    void RefreshPlaylists(MusicLibraryResult result)
+    void RefreshPlaylists(MusicLibraryResult result,NormalizedLibrarySearchIndex<MusicPlaylist>? index)
     {
         if(result.PlaylistsUnavailable)return;
-        playlists=result.Playlists;playlistRevision++;string? key=selectedPlaylist?.Key;selectedPlaylist=key is null?null:playlists.FirstOrDefault(p=>p.Key==key);
+        playlists=result.Playlists;playlistSearch=index;playlistTrackSearch=null;indexedPlaylist=null;playlistRevision++;string? key=selectedPlaylist?.Key;selectedPlaylist=key is null?null:playlists.FirstOrDefault(p=>p.Key==key);
         if(showingPlaylists && selectedPlaylist is null && key is not null)search.Text=playlistQuery;
     }
     internal void ShowPlaylists()
@@ -111,16 +113,21 @@ internal sealed partial class MusicLibraryView
         if(selectedPlaylist is null)
         {
             playlistQuery=search.Text;playlistHeader.Visibility=playlistTracks.Visibility=Visibility.Collapsed;playlistShelf.Visibility=Visibility.Visible;
-            var filtered=playlists.Where(p=>p.Matches(search.Text)).ToArray();
-            string stamp="shelf\0"+search.Text+"\0"+playlistRevision;if(playlistFilterStamp!=stamp){playlistShelf.ItemsSource=filtered;playlistFilterStamp=stamp;}count.Text=UiText.F($"{filtered.Length:N0} / {playlists.Count:N0} 个歌单");
-            empty.Text=playlists.Count==0?UiText.T("还没有可读取的 Apple Music 歌单\n请在 Apple Music 完成资料库同步后刷新。"):UiText.T("没有找到匹配的歌单\n试试歌单名或其中的歌曲。");empty.Visibility=filtered.Length==0?Visibility.Visible:Visibility.Collapsed;
+            playlistSearch??=new(playlists,p=>new[]{p.Name}.Concat(p.Songs.Select(s=>s.Title+" "+s.Artist+" "+s.Album)));var filtered=playlistSearch.Find(search.Text);
+            string stamp="shelf\0"+search.Text+"\0"+playlistRevision;if(playlistFilterStamp!=stamp){playlistShelf.ItemsSource=filtered;playlistFilterStamp=stamp;}count.Text=UiText.F($"{filtered.Count:N0} / {playlists.Count:N0} 个歌单");
+            empty.Text=playlists.Count==0?UiText.T("还没有可读取的 Apple Music 歌单\n请在 Apple Music 完成资料库同步后刷新。"):UiText.T("没有找到匹配的歌单\n试试歌单名或其中的歌曲。");empty.Visibility=filtered.Count==0?Visibility.Visible:Visibility.Collapsed;
         }
         else
         {
             playlistHeader.Visibility=playlistTracks.Visibility=Visibility.Visible;playlistShelf.Visibility=Visibility.Collapsed;playlistTitle.Text=selectedPlaylist.Name;
-            playlistSummary.Text=UiText.Status(selectedPlaylist.Summary)+UiText.T(" · 双击歌曲继续播放，顺序与循环在播放时应用");playlistPlay.IsEnabled=selectedPlaylist.CanPlay && (playPlaylist is not null || playPlaylistSelection is not null);
-            var rows=selectedPlaylist.Songs.Select((song,index)=>new PlaylistTrack(index+1,song,selectedPlaylist,selectedPlaylist.CanPlay && playPlaylistSelection is not null)).Where(r=>MusicLibraryCatalog.Matches(r.Song,search.Text)).ToArray();string stamp=selectedPlaylist.Key+"\0"+search.Text+"\0"+playlistRevision;if(playlistFilterStamp!=stamp){playlistTracks.ItemsSource=rows;playlistFilterStamp=stamp;}
-            count.Text=UiText.F($"歌单 · {rows.Length:N0} / {selectedPlaylist.DeclaredCount:N0} 首歌曲");empty.Text=UiText.T("歌单中没有匹配的歌曲");empty.Visibility=rows.Length==0?Visibility.Visible:Visibility.Collapsed;
+            playlistSummary.Text=UiText.Status(selectedPlaylist.Summary)+UiText.T(" · 双击歌曲继续播放，顺序与循环在播放时应用");playlistPlay.IsEnabled=NativePlaybackAvailable && selectedPlaylist.CanPlay && (playPlaylist is not null || playPlaylistSelection is not null);
+            if(!ReferenceEquals(indexedPlaylist,selectedPlaylist))
+            {
+                indexedPlaylist=selectedPlaylist;bool canContinue=selectedPlaylist.CanPlay && playPlaylistSelection is not null;
+                playlistTrackSearch=new(selectedPlaylist.Songs.Select((song,index)=>new PlaylistTrack(index+1,song,selectedPlaylist,canContinue)),r=>[r.Song.Title+" "+r.Song.Artist+" "+r.Song.Album]);
+            }
+            var rows=playlistTrackSearch!.Find(search.Text);string stamp=selectedPlaylist.Key+"\0"+search.Text+"\0"+playlistRevision;if(playlistFilterStamp!=stamp){playlistTracks.ItemsSource=rows;playlistFilterStamp=stamp;}
+            count.Text=UiText.F($"歌单 · {rows.Count:N0} / {selectedPlaylist.DeclaredCount:N0} 首歌曲");empty.Text=UiText.T("歌单中没有匹配的歌曲");empty.Visibility=rows.Count==0?Visibility.Visible:Visibility.Collapsed;
         }
     }
     void BeginPlayPlaylist(MusicPlaylist playlist)=>ActivePlayback=PlayPlaylistAsync(playlist);

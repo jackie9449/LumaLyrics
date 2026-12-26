@@ -2,6 +2,179 @@
 
 每次完成改动，在此记录日期、改动范围、实际验证结果和仍待确认的事项。记录与改动一起提交到本地 Git。用 `git log --oneline -- docs/development-log.md` 查找对应提交。
 
+## 2026-12-26 · 同步 Windows 1.5.0 与 Android 1.3.40 源码，重写使用说明
+
+- 两个仓库分别介绍安装、播放器、查词纠错和个人资料迁移。下载入口指向各自的 Releases，源码版本单独标明。保留 Windows 1.4.0 的历史说明和 Android 入口。此次未发布安装包。
+- 桌面端和 Android 共用跨发行版补查、译文复用与分项提示。桌面端测试项目直接编译四个 Android 适配文件。单独检出桌面端后，锁定还原成功，Release 构建 0 警告、0 错误，单测 586 + 1482 全通过。清理两处行尾空白。Markdown 渲染检查覆盖标题、表格、代码块及本地链接。未重测在线播放或重新打包。
+
+## 2026-12-25 · 桌面端 Batch 10：酷狗单语原词评估、Windows 1.5.0 与最终回归
+
+- **酷狗原词评估**：核对已有双语 KRC 实现及过去仅目录/候选列表的九首记录。现行匹配不能保证不同哈希的唯一录音，单语入口缺乏独立可靠时间轴证据，亦未确认官方独立歌词接口、访问/展示/缓存/备份许可及长期稳定性。仅查 [酷狗官方用户协议](https://m.kugou.com/html/agreement.html) 和 [曲库开放计划](https://www.kugou.com/musiclibrary_openplan/?from=pcweb) 等资料，不调用真实歌词接口或下载歌曲/歌词，不改变原词自动/手动链或已有双语功能。详见 [独立评估](kugou-original-evaluation.md)。新增8个合成回归用例：缺失语言轨/仅注音/全空译文等六组合不成原词候选；原词全未命中不请求酷狗；伪造自动凭证不能提升原词或覆盖手动绑定。
+- **版本及文档**：Directory.Build.props 1.5.0，Windows README/发布说明统一为未线上发布的 1.5.0 本地构建，保留此前1.4.0发布链接，不伪造1.5.0下载链接。发布脚本同时包含评估文档，保持默认系统玻璃及 opt-in GPU 折射、独立沉浸、播放器/队列/多屏及大库优化。禁止 Apple Music API 完整模式。Android 源码和 ApplicationDisplayVersion/ApplicationVersion 不改。
+- **测试夹具修正（非产品运行时改动）**：原托盘验证把 Shell_NotifyIconGetRect 无可见矩形当成注册失败。按 [Microsoft Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) 和 [通知区域说明](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)，改用仅对本测试自身既存图标、同一 HICON 的 NIM_MODIFY 成功/失败确认注册、释放、重建，另记录矩形 HRESULT/有效边界，不改固定/溢出偏好。实际首次注册 HResult=0/有矩形，释放后 NIM_MODIFY 拒绝，重建时 NIM_MODIFY 成功但矩形 HRESULT=1/不可用，恢复窗口及资源释放 15/15。手动歌词验收首轮因测试窗未获得系统前台超时，改为仅在拥有前台时发原生输入，否则以原有真正 WPF 路由事件/局部键盘状态夹具检验 Shift/Ctrl、右键、菜单及绑定；复测27/27，实际本轮使用 WPF 路由，未向其他窗口注入鼠标/按键。
+- **实际验证**：Windows Release 最终构建 0警告/0错误；全量 **1975/1975** 单测（Core585、Infrastructure1390），其中酷狗/QQ/双语/整专辑相关157/157。Android Debug x64 0警告/0错误，aapt 实查 APK package com.lumalyrics.android，versionName=1.3.36、versionCode=37；未安装。分发隐私2个合法夹具+80个私有文件案例通过。
+- **WPF 全量非交互验收**：**6510/6510** 布尔检查（39套，含组合套件，跨套重复检查按套件计）；batch9-players 15、overlay-monitors 12、shared-queue 10、batch8 29、batch7 18、album-sources 203、batch-lyrics 16、lyric-acquisition 67、lyric-timing 40、library-manual-lyrics 27、search-hints 84、offline-translation 47、runtime-performance 62、playback-clock 15、control-rendering 328、language-fonts 208、local-space 19、interaction-updates 70、localization 143、library-layout 337、library-tabs 289、library-workspace 115、seek-sliders 124、playlists 134、manual-lyrics 42、overlay-transport 101、theme-collection 43、tray-icon 15、responsive-layout 427、application-design 352、queue-reordering 27、diagnostics 102、playback-sidebar 207、playback-queue 54、translations 145、library-browser 113、appearance-interactions 25、overlay-suite 424、full 2021。首轮有两项验证环境边界修正，停止旧二进制的完整组合套件后，以最终程序重新运行，详见上文。检查多显示器选择、播放器状态、沉浸歌词等真实截图；含真实 GPU 玻璃检查。
+- **边界**：未运行要求用户真实鼠标/全局快捷键输入的 seek-input/shortcut-input，采用 seek-sliders 及原生注册/路由测试；未运行真实用户会话 live-clock、真实 Apple/非 Apple 播放长测、双屏热插拔/混合 DPI、真实 DRM/混合 GPU 与真实大型个人库长测，未改变真实个人资料或安装现有 Windows/Android。下一步在此提交基础上生成本地便携和安装包并单独记录版本/hash/启动验收；没有推送或发布。
+
+
+- **本地打包结果（源码产物 `cd91d60`）**：使用项目 SDK 的自包含 win-x64 发布与本机 Inno Setup 6.7.3 编译。安装程序、中文启动器和 LumaLyrics.dll 文件版本均为1.5.0.0，主程序集 ProductVersion 对应源码提交 `cd91d60f7730ae4b2fd641032e2e64e1c3a88519`。便携 ZIP 901/901 文件与原目录逐一字节/哈希相符，两份 SHA-256 sidecar 相符，打包后及便携启动验收后分发隐私检查通过。实际从 `浮光歌词.exe` 启动随包 Microsoft host，隔离播放器管理15/15、玻璃与浮窗424/424，合计439/439；过程与退出均确认。本机已有 Windows 安装与开始菜单入口，按 test-installer.ps1 保护边界不覆盖现有安装，未执行安装/卸载测试、未发布或推送。结果保存在 artifacts/LumaLyrics-1.5.0-verification.json。
+- **产物**：LumaLyrics-1.5.0-portable-win-x64.zip（131,366,097 字节，SHA-256 cf6d2ee12511d758c029f03fbc6b0825a5221f74a2785e0474c913c3cf20eeab）；LumaLyrics-1.5.0-setup-win-x64.exe（98,637,584 字节，SHA-256 773514990c0800e9d2626d2cf37a21d900221758a84b86d4909e5162fd2f6583）。
+
+
+## 2026-12-25 · 桌面端 Batch 9：多显示器、播放器管理、共享队列与大库筛选
+
+- **多显示器**：OverlayMonitorLayout / OverlayWindow.Monitors / OverlayMonitorPanel 复用单一悬浮窗，按 Windows 逻辑显示器 ID 保存工作区相对位置，迁移旧绝对坐标；常规设置立即移动或恢复当前目标默认位置。首选屏断开时临时回退且保留首选及旧位置，重连/布局调整按物理边界与最终 DPI 更新重新定位；保持显隐、锁定、点击穿透、原独立外观与 GPU 折射方案。关闭窗口释放操作与事件。
+- **多播放器**：PlaybackSessions 与 GsmtcPlaybackSource 支持自动 Apple Music 优先、否则 Windows 当前/可用会话；固定准确 ID 断开等待，不转发给别的播放器。源选择和原生控制使用代次/录音复核、偏好切换取消、命令发出与选源顺序保护、Dispatcher 旧快照拒绝。常规与诊断共同提供选择和能力；非 Apple 播放、暂停、上一首、下一首、跳转按 GSMTC 和时间轴实际能力，禁止 Apple 原生队列/资料库点播/插播/原词读取及校对；本机目录浏览、缓存、歌词绑定和译文管理保留。自动选源不写入固定 Apple 偏好。Apple native handoff 仍按原有实际路径确认。
+- **双队列**：SharedQueueSnapshots 与 AppleMusicSharedQueue 共享在途读取及最长 5 秒展示快照，保留原生顺序、完整/部分标记和重复 occurrence；显式刷新、录音/会话改变、任何原生命令开始及结束都会失效，页面离开或最小化取消独立等待，最后消费者离开取消提供者，旧读取即使忽略取消也不能发布。播放、插播、拖动仍独立重新读取和核验；已接受插播串行，显式播放器偏好变化时取消旧会话排队任务。
+- **索引缓存**：NormalizedLibrarySearchIndex 对歌曲、专辑、歌单元数据归一化一次，复用前缀收窄及最近 4 个查询结果；目录准备移离 Dispatcher，刷新/切换来源后用新快照，取消旧构建。LibraryWorkspaceSearchIndex 组合原词、中文、封面、快捷状态桶与当前文化的搜索结果，冷却截止仍按当前时间判断；选中但当前隐藏的曲目保留，歌单原始位置与重复曲目不合并。5 万合成行对照原筛选逻辑通过，含文化、重载、冷却过期和取消测试；实际 WPF 浏览验证 3003 首测试库。
+- **验证**：最终 Windows Release 0 警告/0 错误；全量单测 **1967/1967**（Core 585、Infrastructure 1382）。实际 WPF 隔离套件 **2421/2421** 布尔检查（按套件计，旧套件有共同检查）：responsive-layout 427, overlay-suite 424, queue-reordering 27, library-browser 113, playback-queue 54, overlay-monitors 12, playlists 134, batch7 18, translations 145, seek-sliders 124, local-space 19, batch8 29, localization 143, library-workspace 115, batch9-players 15, shared-queue 10, playback-sidebar 207, runtime-performance 62, control-rendering 328, playback-clock 15。首次目录验证固定 200 ms 未等到后台索引准备完成，改为等待真实目录出现后重新执行，113/113；旧时钟夹具的合成快照被新来源门禁按设计拒绝，改为隔离夹具直接走 Dispatcher 部分，实际过期来源拒绝单独验收；实际查看监视器设置、通用播放器能力与音乐库六主题相关截图。直接鼠标/键盘 seek-input 需交互，未操作用户桌面，主动停止该测试；独立 seek-sliders 124/124 通过。Android Debug x64 共享兼容编译 0 警告/0 错误，未安装。分发隐私通过 2 项合法夹具与 80 项私有文件用例。
+- **边界**：本机仅一个显示器，断开回退和混合坐标通过模拟策略/单屏验证，不宣称真实双屏热插拔、混合 DPI 或混合 GPU。播放器与双队列 WPF 使用隔离模拟媒体/原生提供者，未真实操控用户 Apple Music 或第三方播放器；未在真实大型个人库长测。未改 Android 源码或版本、没有新增依赖、未打包/推送。下一步 Batch 10：酷狗单语原词评估（排除 Apple Music API 完整模式）、全量回归、Windows 统一升 1.5.0、更新发布记录和 Windows README。
+
+
+## 2026-12-25 · 桌面端 Batch 8：独立沉浸歌词窗、主题独立字体、日志搜索与逐行脱敏
+
+- **独立沉浸歌词**：MainWindowImmersiveLyrics / ImmersiveLyricsWindow 使用既有 PlaybackCoordinator 时间轴和显示用简繁/译文数组，不另查词、不改变绑定偏移。无边框最大化独立窗口，滚动居中当前行，保留静态词可读性、纯音乐空白、翻译开关联动；滚轮人工浏览后可回当前行，播放控制、空格、Esc 和 A−/A+，退出不关闭主窗/悬浮歌词。切行仅刷新旧/新行强调，窗口关闭释放引用；边缘渐隐保留主题色。
+- **字体**：新增 DesktopLyricFontProfile / DesktopLyricTypography 并与 Android ImmersiveFontProfiles 及 OverlayAppearance 分离；主窗/沉浸分别按六主题存储语言字体、字重、字号（18–96，缺省维持主窗原规则或沉浸 48）。设置→应用界面提供指定主题/界面、所选语言真实字体预览、重置和复制独立快照。复制其他主窗/沉浸/悬浮主题保留当时字体和语言映射，不联动来源；统一使用 LyricFontRenderer 与既有字形回退，手动配置同值效果一致。只读旧默认设置不迁移或复写浮窗配置；版本、Android 源码、依赖未改。
+- **诊断**：DiagnosticLogPanel 接入 AppLog.ReadFilteredLines，选择当前/历史日志、最低级别、关键词；限末尾 256 KiB/最近 250 条匹配，提示截断。AppLog.BuildRedactedLogExport 逐行处理原有秘密、URL、个人路径及中英文隐私字段，无法确认格式的旧记录遮蔽；预览、复制、保存使用同一快照，关键词变更时旧快照不可导出。对外分享前仍需用户检查，不保证识别所有私人信息。
+- **验证**：Release 0 警告 0 错误；全量单测 **1946/1946**（Core 582、Infrastructure 1364，新增 5）；Android Debug x64 共享兼容编译 0 警告 0 错误，未安装。真实 WPF 隔离验证 **1557/1557** 布尔检查：batch8 29、diagnostics 102、language-fonts 208、responsive-layout 427、translations 145、localization 143、batch7 17、theme-collection 43、local-space 19、overlay-suite 424（含 GPU 折射）。第一轮发现复制下拉框显示内部 record、主题旧夹具没有真实暂停时间轴、隐藏窗口快捷键边界；改正后重新验证受影响套件全过。实际截图核对六主题沉浸窗口、字体设置、诊断结果。分发隐私 2 合法夹具＋80 私有文件用例全过。
+- **未验证**：实际 Apple Music 用户播放、长时大库、混合显示器及真实受保护视频仍需目标环境体验；未安装 Android/未打包 Windows/未推送。下一步 Batch 9：多显示器悬浮、多播放器能力分层、队列共享快照、大库筛选索引缓存。
+
+
+## 2026-12-25 · 桌面端 Batch 7：当前专辑预缓存、统一后台进度、精细筛选与单曲冷却
+
+- **实施范围**：接续本地 Batch 6 8f640b0，保持版本 1.4.0，无新增依赖、数据库架构迁移、Android 源码变更或 Apple Music API 完整模式。PlaybackAlbumPrecache 以本机原生确认清单和保留版本标识的唯一专辑匹配确定成员，验证来源/当前录音/成员后复用 PrepareWorkspaceAsync（原词及已有来源译文，不导出 agent 任务）；保留手动、可靠绑定及已有译文、沿用 lease/限流/前台礼让和锁，不明身份不启动。暂未加入本机资料库的流式专辑不作猜测。
+- **进度与筛选**：MainWindowBackgroundTasks 汇总原词、封面、译文、工作区、整专辑来源和离线机翻六类活动；单项显示实际已处理占比，多项显示条目与悬停明细，不混加分母。LibraryWorkspaceFilter 支持快速筛选和独立原词/中文/封面/冷却条件与搜索交集；精细筛选为可重置、显示条件数的弹出面板，保留隐藏选择及虚拟化。LyricsRepository.ResetLibraryRetry 事务中核验原生成员，只解除指定非 Cached/Manual 成员的 RetryUtc 与对应录音查询失败标记，保留绑定、偏移、译文和其他成员冷却；冷却截止时间纳入行评估缓存及界面定时刷新。
+- **验证**：最终 Release 构建 0 警告/0 错误；全量单测 **1941/1941**（Core 582、Infrastructure 1359；新增 3 项）。真实 WPF 隔离验收 **898/898 布尔检查**：--verify-batch7 17、--verify-batch-lyrics 16、--verify-translation-jobs 115、--verify-library-layout 337、--verify-localization 143、--verify-album-sources 203、--verify-lyric-acquisition 67；均退出 0，无失败文件。新夹具检查通过播放页按钮缓存所选专辑、保护外部专辑、不导出任务、进度与按钮守卫、组合筛选及实际右键解除；六主题 640×520 控件与底部按钮边界通过，实际查看窄窗和弹窗截图。分发隐私脚本通过 2 项合法夹具、80 项私有文件用例。
+- **未验证**：新功能在真实用户 Apple Music 播放/线上多源网络以及大型真实资料库下的长时性能；Android 未构建或实机测试，Windows 未打包，未推送。下一批为 Batch 8（独立沉浸歌词、单独主题字体、诊断搜索和逐行脱敏导出）。
+
+
+## 2026-12-23 · 桌面端 Batch 6：悬浮歌词路线二 · 可选「真·液态光学折射」（`WDA_EXCLUDEFROMCAPTURE` + D3D11/DXGI + HLSL SDF 折射色散）
+
+- **改动范围**（直接实施，未调用 Codex，零新增 NuGet 依赖，零 `unsafe` 代码块，未改 `src/LumaLyrics.Android/` 与 `Directory.Build.props`）：
+  - **配置与策略（`LumaLyrics.Infrastructure`）**：
+    - `SettingsStore.cs` 与 `OverlayAppearance.cs`：新增显式 opt-in 开关 `OverlayLiquidRefraction` / `LiquidRefraction`（默认 `false`），自动随 `OverlayThemeProfiles` 独立记忆。
+    - `LiquidRefractionPolicy.cs`（新增）：定义 `LiquidRefractionFallbackReason`、`LiquidRefractionParameters`、`RegionLuminanceSummary`、`EvaluateEligibility`、`ComputeParameters` 与中心加权 `EvaluateRegionLuminance`。
+  - **零 `unsafe` D3D11 + DXGI Desktop Duplication + DirectComposition 引擎（`LumaLyrics.App`）**：
+    - `D3D11Native.cs`（新增）：封装 `D3D11CreateDevice`、`D3DCompile`、`SetWindowDisplayAffinity` / `GetWindowDisplayAffinity`、`MonitorFromWindow`、`[PreserveSig] ICompositorInterop` 及 `IDXGIDevice` / `IDXGIAdapter` / `IDXGIOutput1` / `IDXGIOutputDuplication` / `IDXGIFactory2` / `IDXGISwapChain` / `ID3D11Device` / `ID3D11DeviceContext` vtable 调用。
+    - `LiquidRefractionEngine.cs`（新增）：静态编译缓存 `vs_4_0` 全屏三角形与 `ps_4_0` 液态折射着色器（圆角矩形 SDF 抗锯齿、沿 SDF 法线凸透镜边缘折射、RGB 边缘色散、双环 21 采样光学模糊、Rec.709 饱和度微提、Fresnel 边缘高光与随指针方向的暗弯月面），以及 `8×2` GPU 分区亮度下采样着色器（仅回读 64 字节）；仅在显存内通过 `CopySubresourceRegion` 复制悬浮窗外扩 32px 区域，不保存或上传任何桌面像素。
+    - **实测关键修正**：首轮实机验证中发现 Windows DXGI 会对含 `WDA_EXCLUDEFROMCAPTURE` 窗口的帧置位 `ProtectedContentMaskedOut`，仅凭该标志会误触发回退；现细化为置位且 `8×2` GPU 下采样确认背景区域全黑（真实受保护视频/DRM 黑帧）时才触发 `DrmBlackFrame` 回退。
+  - **合成宿主、设置面板与文档**：
+    - `DesktopGlassHost.cs`、`NativeBackdrop.cs`、`OverlayWindow.xaml.cs`：通过 `CreateCompositionSurfaceForSwapChain` 复用同一 `SpriteVisual` 挂载折射表面；开启时对背景层和前景窗口设 `WDA_EXCLUDEFROMCAPTURE`，关闭或回退时立即恢复 `WDA_NONE` 并零闪烁切回路线一；路线二活跃时用 GPU 分区亮度替代 GDI `OverlayAmbientContrast` 采样；默认关闭时零 D3D11 设备创建、零 `SetWindowDisplayAffinity` 调用。
+    - `AppearanceEditor.cs`：在「背景与布局」页签新增「液态光学折射（实验性）」开关与隐私边界说明（仅液态玻璃 + 系统模糊 + 非透明时启用）。
+    - `overlay-controls.{zh-Hant,en,ja}.json`：检查无键冲突后补齐 5 条新文案；`docs/glass-materials.md` 新增路线二隐私边界与回退说明。
+  - **测试与验证入口**：新增 `tests/LumaLyrics.Infrastructure.Tests/LiquidRefractionPolicyTests.cs`（4 项）；新增 `src/LumaLyrics.App/OverlayRefractionVerification.cs`（`--verify-overlay-refraction`）并纳入 `--verify-overlay-suite`。
+- **实际验证结果**：
+  - Release 构建：`dotnet build LumaLyrics.slnx -c Release --no-restore -p:NuGetAudit=false` **0 警告、0 错误**。
+  - 全量单测：`dotnet test LumaLyrics.slnx -c Release --no-build -p:NuGetAudit=false` **1,938/1,938 通过**（Core **582/582**、Infrastructure **1,356/1,356**，0 失败、0 跳过）。
+  - 真实 GPU `--verify-overlay-refraction`：退出码 `0`，**14/14 全部通过**（`shaderCompiled=true`、`live.active=true`、`live.affinityExcluded=true`、`live.error=null`、`capturedFrames=10`、`renderedFrames=12`；离屏 GPU 光学测量 `edgeDiff=94.38`、`maxRbDispersion=183`、`centerVarianceRatio=0.2827`、`gradientLeftLum=0.808` / `rightLum=0.21` / `spread=0.598`、`rimLum=201.2` vs `innerLum=154`；DRM/捕获不可用/关闭/frost/透明 5 项回退全过）。
+  - 真实桌面 `--verify-overlay-suite`：退出码 `0`，**424/424 全部通过**（路线一 410 项 + 路线二 14 项，零回归）。
+  - 真实桌面 `--verify-localization`：退出码 `0`，**143/143 全部通过**。
+  - 截图自检：已人工核查 `refraction-comparison.png`、`refraction-checker.png` 与 `refraction-gradient.png`；升级双环 21 采样后中心无格点重影、边缘折射与色散清晰、圆角外全透明无黑边、左上 Fresnel 高光与右下暗弯月面自然。
+- **未验证范围**：尚未在真实受保护视频（如 Netflix/Apple TV+ DRM 全屏窗口）与多显卡笔记本混合输出（iGPU + dGPU）下做长期功耗与兼容性实测；尚未在真实 Apple Music 播放视频/壁纸动态切换下做主观观感测试。
+
+## 2026-12-23 · 桌面端 Batch 5：个人备份完整性与 Windows → Android 互通（5 张整专辑表可读 JSON 导出与冲突安全合并）
+
+- **改动范围**（直接实施，未调用 Codex，零新增 NuGet 依赖，未改 `Directory.Build.props` 与 Android 版本号）：
+  - **5 张整专辑表可读 JSON 导出与校验（`LumaLyrics.Infrastructure`）**：
+    - `AlbumSourceBackup.cs`（新增）：参照 `TranslationJobBackup.cs`，以 `schemaVersion = 1` 结构化信封从一致快照导出 `album-state/<TableName>.json`（覆盖 `state/lyrics.db` 的 `AlbumAppliedBindings` 与 `state/translations.db` 的 `AlbumSourcePreferences`、`AlbumSourceKnownTracks`、`AlbumAppliedTranslations`、`AlbumSourceAttempts`，按稳定主键排序），排除 `album-apply-job.json` 与 `pending-individual-overrides.json` 等运行期队列文件；5 表均无行时不生成空文件；校验阶段核验信封字段、行内容与 SQLite `JsonElement.DeepEquals` 一致，并核验跨表引用完整性；未向 `manifest.Warnings` 追加条目。
+    - `PersonalLibraryArchive.cs`：`ReadManifest` 保持 `Version is 1 or 2` 兼容旧备份并允许 `kind: "album-state"`；`ValidateFolder` 接入 `AlbumSourceBackup.Validate`；导出 `README.md` 补充 `album-state/` 说明。
+    - `PersonalLibrarySnapshot.cs`：在双库快照与校验完成后调用 `AlbumSourceBackup.Export`。
+    - `PersonalLibraryManifest.cs`：保持 `PersonalLibrarySummary` 与清单 JSON 字段不变，新增 `[JsonIgnore] AlbumStateFileCount`。
+  - **Windows → Android 冲突安全合并**：
+    - `AlbumSourcePreferenceStore.cs`：新增 `DesktopAlbumKnownTrack`、`DesktopAlbumAttempt` 与 `TranslationRepository.MergeDesktopAlbumPreference`；在 Android 目标库检测 `AlbumKey`、`AppleAlbumId`、专辑+艺人及 `KnownTracks` 指纹/时长兼容冲突，命中任一冲突则跳过以保留 Android 已有偏好；无冲突时生成独立 `PreferenceId` 与新代次，写入曲目目录并将桌面当前代次 `Attempts`（含单曲覆盖保护记录）重映射到新代次，**绝不写入 `AlbumAppliedBindings` 或 `AlbumAppliedTranslations`**，避免转移整专辑归属导致本机或导入歌词被后续批处理覆盖。
+    - `DesktopLyricsImport.cs`：`DesktopImportResult` 新增 `{ get; init; }` 字段 `ImportedAlbumPreferences`、`SkippedAlbumPreferences`、`ImportedAlbumOverrides`（默认 `0` 保持既有 5 参比较兼容）；从含 `AlbumSourcePreferences` 的来源库读取偏好、目录及当前代次 `Attempts` 并合并，缺少专辑表的旧库静默跳过。
+    - `src/LumaLyrics.Android/AndroidAppRuntime.cs`：导入完成提示在存在专辑偏好同步或保留记录时追加简洁摘要（均为空时文案不变）。
+  - **测试**：新增 `tests/LumaLyrics.Infrastructure.Tests/AlbumBackupInteropTests.cs`（5 项：文件夹/ZIP 全 5 表往返与跨库一致性、篡改 JSON 且同步哈希仍被拦截、旧版无 `album-state/` v2 备份兼容、冲突安全合并与幂等及不转移归属、缺表旧库导入）；更新 `AlbumSourceApplyTests.cs` 的 `FullSnapshotKeepsPreferencesWhileMergeDoesNotTransferOwnership` 以断言偏好导入、覆盖保护保留且归属不转移。
+- **实际验证结果**：
+  - Release 构建：`dotnet build LumaLyrics.slnx -c Release --no-restore -p:NuGetAudit=false` **0 警告、0 错误**。
+  - 全量单测：`dotnet test LumaLyrics.slnx -c Release --no-build -p:NuGetAudit=false` **1,934/1,934 通过**（Core **582/582**、Infrastructure **1,352/1,352**，0 失败、0 跳过；首轮新增夹具时长 `120–140s` 与 `8s` 样本歌词不匹配导致 `QualityOf` 拒绝，对齐至 `10000 ms` 后全过）。
+  - 分发隐私校验：`scripts/test-distribution.ps1` 退出码 `0`（2 项合法夹具 + 80 项私有文件用例通过）。
+  - 真实桌面 `--verify-album-sources`：退出码 `0`，**203/203 全部通过**，临时目录已清理。
+  - Android 编译检查：`scripts/build-android.ps1 -Configuration Debug -Rid android-x64` 退出码 `0`，**0 警告、0 错误**。
+- **未验证范围**：尚未在 Android 真机/模拟器安装运行验证「导入桌面备份」后的界面文案与实时播放行为；尚未在真实用户大库上做导出/恢复耗时压测。
+
+## 2026-12-23 · 桌面端 Batch 4：整专辑与多源译文闭环（暂时失败重试、续跑提示、覆盖确认、并发守卫与完整双语预览）
+
+- **改动范围**（直接实施，未调用 Codex，零新增 NuGet 依赖，未改 `src/LumaLyrics.Android/` 与 `Directory.Build.props`）：
+  - **共享层（`LumaLyrics.Infrastructure`）**：
+    - `AlbumSourceApplier.cs`：`ApplyAlbumBatchAsync` 中 `TransientError` 仅递增 `Failed`（不推进 `Completed` 也不计 `NotFound`），未保护的 `NotRequired` 仅递增 `Completed`（重试时已成功/已尝试曲目不误计为 `NotFound`），其余结果正常推进 `Completed`。
+    - `AlbumOperationCoordinator.cs`：新增 `AlbumApplyJobInspectionStatus`（`None`/`Valid`/`Expired`/`Invalid`）、`AlbumApplyJobInspection` 与 `AlbumApplyJobStore.Inspect`，`ReadValid` 委托至 `Inspect` 保持兼容。
+    - `TranslationPreviewBuilder.cs`（新增）：生成全曲完整双语对照行（`Translated`/`Missing`/`Context`）、时间戳格式化、覆盖率与缺译索引列表，中文/空行/署名行不计缺译。
+  - **桌面运行器与协调器（`LumaLyrics.App`）**：
+    - `DesktopAlbumSourceRunner.cs`：新增 `PendingAlbumResume`、`WasStopped`、`CanRetry`、`ActiveOrPendingAlbumName` 与钳位 `Fraction`；仅当 `Total > 0 && Failed == 0 && Completed == Total` 时删除 `album-apply-job.json`，有暂时失败时保留任务以便点击「重试失败」或重启提示续跑；将静默 `Resume()` 改为 `CheckPendingResume` / `ConfirmPendingResume` / `DiscardPendingResume` / `RetryFailed`。
+    - `PlaybackAlbumSources.cs`：`ResumeAlbumIfEnabled` 改为仅检测不自动开跑；新增 `ConfirmPendingAlbumResumeAsync`、`DiscardPendingAlbumResume`、`RetryFailedAlbumApplyAsync` 与 `CaptureAlbumOriginalExpectation`。
+  - **桌面端 UI 与四语本地化**：
+    - `MainWindow.xaml` 与 `MainWindowTranslations.cs`：`AlbumApplyProgressBar` 新增 `AlbumApplyRetryAction` 并展示 `成功 / 受保护跳过 / 未找到 / 暂时失败` 明细与停止态；下方新增 `AlbumResumeBar` 显式提示 24h 内未完成任务（`继续`/`放弃`）与超 24h 过期任务（`关闭`）。
+    - `TranslationSearchWindow.cs`：`AlbumSourceUi.Confirm` 在已有运行中/待续跑整专辑任务时显示提示并弹出 `LocalizedMessageBox` 二次覆盖确认；预览区保持窗口内 2 个 `ListBox` 与 1 个只读 `TextBox` 不变，升级为全曲完整双语对照并增加覆盖率、`仅看缺译` 与循环选中 `[缺译]` 的 `下一缺段` 定位。
+    - `DialogWindows.cs`：`CandidateWindow` 捕获并传递 `AlbumOriginalExpectation` 至 `ApplyManualLyricsToAlbumAsync`，并将 `coordinator` 传入 `AlbumSourceUi.Confirm`。
+    - `src/LumaLyrics.Core/Localization/album-sources.{zh-Hant,en,ja}.json`：检查无键冲突后补齐 26 个新键（复用既有 `关闭`）。
+  - **单测与专项 UI 验证**：新增 `tests/LumaLyrics.Infrastructure.Tests/TranslationPreviewBuilderTests.cs`（3 项）；扩展 `AlbumSourceApplyTests.cs`（+3 项：暂时失败与重试计数、`Inspect` 四态、`expected` 并发守卫）；`UiThemeVerification.cs` 向 `VerifyAlbumSourcesAsync` 传入输出目录；扩展 `AlbumSourcesVerification.cs` 覆盖重试、24h 续跑/过期、覆盖确认、`CandidateWindow` 并发拦截、14 行含 2 行缺译的完整双语预览与 820px 窄宽布局及新本地化键。
+- **实际验证结果**：
+  - Release 构建：`dotnet build LumaLyrics.slnx -c Release --no-restore -p:NuGetAudit=false`（及修复测试夹具后增量构建 `LumaLyrics.App`）**0 警告、0 错误**。
+  - 全量单测：`dotnet test LumaLyrics.slnx -c Release --no-build -p:NuGetAudit=false` **1,929/1,929 通过**（Core **582/582**、Infrastructure **1,347/1,347**，0 失败、0 跳过）。
+  - 真实桌面 `--verify-album-sources`：退出码 `0`，无 `failure.txt`，**203/203 全部通过**（含 4 语 × 6 主题 × 3 宽度布局及新键零缺失、暂时失败保留与重试恢复、24h 续跑/放弃/过期、覆盖确认取消与确定、`CandidateWindow` 并发原词守卫、14 行完整双语预览/`仅看缺译`/`下一缺段`）。
+  - 真实桌面 `--verify-localization`：退出码 `0`，**143/143 全部通过**，`missingKeys: []`。
+  - 截图自检：已人工核查 `album-retry-bar.png`、`album-retry-bar-820.png`、`album-resume-bar.png`、`album-resume-bar-820.png`、`translation-preview-full.png` 与 `translation-preview-missing-only.png`，宽/窄窗下按钮、状态条、覆盖率、`仅看缺译` 开关、`下一缺段` 与 `[缺译]` 标注清晰无重叠无截断。
+- **未验证范围**：尚未在真实桌面 Apple Music 播放与线上多源限流/断网场景下做人工回归；本批次未重跑完整 `--verify-ui` 与 `--verify-overlay-suite`。
+
+## 2026-12-23 · 桌面端 Batch 3：悬浮歌词路线一 · B（高度圆角缓动、偏移微调面板与短暂器乐段隐藏）
+
+- **改动范围**（直接实施，未调用 Codex，零新增 NuGet 依赖，未改 `src/LumaLyrics.Android/` 与 `Directory.Build.props`）：
+  - **共享策略与单测**：新增 `src/LumaLyrics.Infrastructure/OverlayBlankHidePolicy.cs`（`Presets = [0, 5, 8, 10, 15, 30]`、`NormalizeSeconds`、`OverlayBlankHideTracker`）；更新 `SettingsStore.cs`（`OverlayBlankHideSeconds = 10` 及加载规范化）；新增 `tests/LumaLyrics.Infrastructure.Tests/OverlayBlankHideTests.cs`（14 项测试用例）。
+  - **四语本地化**：新增 `src/LumaLyrics.Core/Localization/overlay-controls.{zh-Hant,en,ja}.json`（14 个新键，复用既有 `重置`）。
+  - **短暂器乐段自动隐藏**：`OverlayWindow.xaml.cs` 新增 `SetBlankHidden` 与统一 `IsSuppressed`（外观编辑期自动覆盖隐藏以便预览，不改变纯音乐标记）；`MainWindow.xaml.cs` 的 `Tick()` 接入 `OverlayBlankHideTracker`；`SettingsWindow.cs` 常规页新增「短暂器乐段隐藏阈值」下拉并持久化。
+  - **悬浮工具栏单曲偏移微调**：`OverlayWindow.xaml` 新增 `OffsetToggle`（`&#xE916;`）与默认折叠的 `OffsetPanel`（`-0.5s` / `-0.1s` / 当前读数 / `+0.1s` / `+0.5s` / `重置`）；`OverlayWindow.xaml.cs` 支持可选注入偏移回调并自动随工具栏收起折叠；`MainWindow.xaml.cs` 新增 `GetOverlayOffsetState` / `AdjustOverlayOffset` / `ResetOverlayOffset` 并在 `Update()` 刷新读数。
+  - **底板尺寸与圆角连续缓动**：`OverlaySurface.xaml.cs` 在 `FlushText` 中仅测量可见 incoming `TextBlock`（`InvalidateMeasure` 还原脏标记，不干扰 `<Canvas>` 内 `Outgoing*`）并通过 `HeightTransitionRequested` 回调目标高度；`OverlayWindow.xaml.cs` 使用 16ms `DispatcherTimer`（不占用 `CompositionTarget.Rendering` 饿死 `ApplicationIdle`，不挂 WPF `Window.Height` 动画时钟）以三次缓出（`120–180 ms`）同步驱动高度、圆角、`SetWindowRgn`、`backdrop.Refresh()` 与工具栏定位，提供内部 `HeightEasingDisabled` 供纯溢出回归测试使用。
+  - **验收与回归入口**：新增 `src/LumaLyrics.App/OverlayEnhancementsVerification.cs`（`--verify-overlay-enhancements`）；在 `UiThemeVerification.cs` 新增聚合全部 8 项悬浮套件的 `--verify-overlay-suite`；在 `OverlayCornerVerification.cs` 将 `CheckPaperContour` 拆分为平滑收缩检查（`shrinkingTransition-*` + `smoothShrinkConverges`）与纯溢出遮罩检查（`overflowSnap-*`，保留 `35c9d95` 原始不变式）。
+- **实际验证结果**：
+  - Release 构建：`dotnet build LumaLyrics.slnx -c Release --no-restore -p:NuGetAudit=false` **0 警告、0 错误**。
+  - 全量单测：`dotnet test LumaLyrics.slnx -c Release --no-build -p:NuGetAudit=false` **1,923/1,923 通过**（Core **582/582**、Infrastructure **1,341/1,341**，0 失败、0 跳过）。
+  - 真实桌面 `--verify-overlay-suite`：退出码 `0`，无 `failure.txt`，**410/410 全部通过**（`overlayCorners.` 82/82、`glassVisuals.` 4/4、`overlayMotion.` 16/16、`overlayIsolation.` 156/156、`overlayAdjustments.` 45/45、`overlayTransport.` 77/77、`backdrop.` 4/4、`outline.` 8/8、`overlayOffset.` 8/8、`overlayHeight.` 5/5、`overlayBlankHide.` 5/5）。
+  - 真实桌面 `--verify-localization`：退出码 `0`，**143/143 全部通过**。
+  - 截图自检：已人工核查 `overlay-toolbar-offset-820.png` 与 `overlay-toolbar-offset-360.png`，宽/窄窗下展开偏移面板布局清晰、无截断无重叠；`overlay-paper-shrinkingTransition-{1,2}.png` 核查圆角对称。
+- **未验证范围**：早期两次尝试运行完整 `--verify-ui` 时分别在无关队列夹具（`AppleMusicQueueReader.cs:117` `VirtualizedItem`、`PlaybackSidebarVerification.cs:54` `NullReferenceException`）中断，因此本次未重跑完整 `--verify-ui`；尚未在真实 Apple Music 播放与壁纸切换场景下做人工听音与主观动效体验验证。
+
+## 2026-12-22 · 桌面端 Batch 2：悬浮歌词路线一 · A（Composition 效果管线、字形对比描边与纯透明保护）
+
+- **改动范围**（零新增 NuGet 依赖，未改 `src/LumaLyrics.Android/`、`Directory.Build.props`、`packages.lock.json` 与持久化结构）：
+  - `src/LumaLyrics.Infrastructure/OverlayContrast.cs` 与 `tests/LumaLyrics.Infrastructure.Tests/OverlayContrastTests.cs`：保留原有 `UseDarkText`、`Paint` 签名与行为；新增 `RelativeLuminance`、`OverlayTextProtection` 与 `ResolveTextProtection`（覆盖液态玻璃浅/深字描边、自适应深字柔白晕、纯透明/零不透明度静态对比保护、小字次行缩放及其他材质不变）并补 10 项单测。
+  - `src/LumaLyrics.App/CompositionBackdropEffects.cs`（新增）、`DesktopGlassHost.cs`、`NativeBackdrop.cs`、`OverlayWindow.xaml.cs`、`GlassMaterialSurface.cs`：零 `unsafe` 托管 CCW 实现 `IGraphicsEffectD2D1Interop` 两级效果链（`GaussianBlur` → `Saturation`），接入 `HostBackdropBrush` 并按材质与 `GlassIntensity` 增量更新参数，异常安全回退原画刷；透出诊断属性并强化 `"liquid"` 边缘高光、内倒角亮环与暗弯月面层次。
+  - `src/LumaLyrics.App/ContrastOutlineEffect.cs`（新增）与 `OverlaySurface.xaml.cs`：运行时通过 `d3dcompiler_47.dll!D3DCompile` 编译缓存 `ps_3_0` 字形对比描边着色器（`c4` 物理像素步长、12 方向外圈、6 点内圈与 8 方向柔光晕，预乘 Alpha 合成），在液态玻璃与纯透明/零不透明度模式按每行实际字号、透明度、CJK 标识与 DPI 挂载并保留原有 8 个 `TextBlock` 布局，同步调整预览模糊半径。
+  - `src/LumaLyrics.App/OverlayBackdropVerification.cs`（新增）与 `UiThemeVerification.cs`：注册 `--verify-overlay-backdrop` 离线验收并导出 5 张实景对比截图。
+- **实际验证结果**：
+  - Release 构建：`dotnet build LumaLyrics.slnx -c Release --no-restore -p:NuGetAudit=false` **0 警告、0 错误**。
+  - 全量单测：`dotnet test LumaLyrics.slnx -c Release --no-build -p:NuGetAudit=false` **1,909/1,909 通过**（Core **582/582**、Infrastructure **1,327/1,327**，0 失败、0 跳过）。
+  - 真实桌面 DWM `--verify-overlay-backdrop`：退出码 `0`，**12/12 全部通过**（`backdrop.foregroundOnlyCaptures=[]`，`effectError=null`，`outline.compileError=null`；Liquid `Blur=7.42` / `Saturation=1.34` / `varianceRatio=0.0475` / `cornerDelta=0`；Frost `Blur=21.36` / `Saturation=1.0624` / `varianceRatio=0.00039` / `cornerDelta=0`；纯透明 `transparentSampleDelta=0`、`transparentDarkEdgePixels=5310`；5 张截图均人工核查清晰无黑边/方角/裁切）。
+  - 真实桌面完整 `--verify-ui`：退出码 `0`，无 `failure.txt`，**1,943/1,943 全部通过**（`overlayCorners.liquid` 31/31、`overlayCorners.frost` 31/31、`overlayAdjustments.*` 45/45、`glassVisuals.*` 4/4）。
+- **未验证范围**：尚未在真实桌面 Apple Music 播放视频／网页／浅色与深色壁纸切换场景下做长时间功耗与高刷新率拖动主观观感实测；尚未打包安装器。
+
+## 2026-12-22 · 桌面端 Batch 1：对齐 1.4.0 基线、拆分 Windows 文档、补齐分发隐私校验与解锁桌面 UI 回归
+
+- **改动范围**：
+  - `Directory.Build.props`：`<Version>` 由 `1.3.0` 对齐为 `1.4.0`（与本地已打标签的 `v1.4.0@87117a4` 一致，后续批次收尾时统一升 `1.5.0`）。
+  - `README.Windows.md`（新增）与 `scripts/publish-ui.ps1`：保留根目录 `README.md` 给 Android 端，新增独立 Windows 说明（去除宣传标语，补充 1.4.0 之后已同步能力说明，并明确永久排除 Apple Music API 完整模式）；`publish-ui.ps1` 打包时将 `README.Windows.md` 复制为发行包内的 `README.md`，核对 36 条本地链接及脚本中 85 项 `docs/...` 路径全部存在。
+  - `docs/release-notes.md`：顶部补回 `# 1.4.0 正式版 · 2026-12-07` 条目，与当前桌面版本基线对齐。
+  - `scripts/verify-distribution.ps1` 与 `scripts/test-distribution.ps1`：`$privateName` 新增拦截 `pending-individual-overrides.json`、`album-apply-job.json` 及两者带 GUID 后缀的 `.tmp` / `.part` 文件，并补充 4 条测试用例。
+- **实际验证结果**：
+  - 分发隐私校验：`scripts/test-distribution.ps1` 退出码 `0`（2 项合法软件夹具 + 80 项私有文件用例通过）。
+  - 构建与版本号：`dotnet restore --locked-mode` 与 `dotnet build -c Release --no-restore -p:NuGetAudit=false` **0 警告、0 错误**，`src/LumaLyrics.App/bin/Release/net10.0-windows10.0.19041.0/LumaLyrics.dll` 文件版本确认为 `1.4.0.0`。
+  - 全量单测：`dotnet test -c Release --no-build -p:NuGetAudit=false` **1,899/1,899 通过**（Core **582/582**、Infrastructure **1,317/1,317**，0 失败、0 跳过）。
+  - 解锁桌面完整 `--verify-ui`（隔离 `--data-dir`，无 `failure.txt`）：
+    - 首轮（`16:07:06`）：退出码 `0`，**1,942/1,943** 通过，唯一失败 `overlayCorners.frost.doesNotActivate`（同期 `liquid`、`frost-roundtrip`、`frost.fadeDoesNotActivate` 均为 `True`）。
+    - 复跑（`16:12:09`）：退出码 `0`，**1,938/1,943** 通过，首轮失败项已通过，本次失败为 4 项 `fontPreview.*` 与 `nativeSurface.excessiveSurfaceFailsClosed`；两次失败项零重叠、并集覆盖 **1,943/1,943**，确认 12 月 20 日锁屏环境下的 64 项异常已恢复，偶发失败源于交互式桌面焦点/悬停干扰（本批未修改任何 C# 应用逻辑）。
+- **未验证范围**：未连接真实桌面 Apple Music 实时媒体会话与线上接口做人工听音回归，也未实际执行完整便携包/安装器打包。
+
+## 2026-12-20 · 桌面端同步 Android 近期跨平台更新（v1.3.25 / v1.3.31–v1.3.36）
+
+- **共享编排层（`src/LumaLyrics.Infrastructure/`）**：新增 `AnchoredAlbumLookup.cs`、`CommunityTranslationService.cs`（四阶段准备、AMLL/QQ/酷狗回退、平台机翻与 Argos 升级、仅 `previousLookup.Count > 0` 且无任何译文时允许替换自动原词、手动搜译文与成对切换守卫）、`AlbumOperationCoordinator.cs`（外层 `OperationGate` → 内层 `AlbumSourceApplier.Coordinator` 两层零重入锁序、三态持久待补偿队列 `pending-individual-overrides.json`、跨库备份互斥、24h TTL 与 `JobInstanceId` 防误删任务持久化）；扩展 `PairedLyricsCommit.cs`（`SaveManualPair` 校验 `expectedLibrary` 与 `string? expectedBindingId`）、`TranslationRepository.cs`（`SaveManualSelectionChecked`、`RequeueMachineTranslations`）、`TranslationWorkflow.cs`（`OriginalReplaced` 与预期绑定校验）、`TranslationPreparation.cs`（社区服务、专辑偏好与互斥注入）、`LibraryPrefetcher.cs`（`albumPreferenceLookup` 优先查询钩子）。未升级 SQLite 版本（`lyrics.db=5`、`translations.db=2`、`PolicyVersion=37`），未修改 `ResilientLyricsProvider` 默认构造参数（`preferNetEase: false, community: null`）与 `src/LumaLyrics.Android/`。
+- **桌面端运行时接入（`src/LumaLyrics.App/`）**：新增 `DesktopAlbumSourceRunner.cs`（前台礼让与提交有效性分离、进度与停止、24h 续跑、退出保留任务）、`PlaybackAlbumSources.cs`（专辑种子提交、异步单飞偏好缓存、单曲覆盖保护与双锁备份）；更新 `PlaybackCoordinator.cs`（默认网易云优先 + 个人厂牌 + 锚点专辑 + QQ 自动原词兜底、幂等前台引用计数、缓存文件名按来源规范化、关闭联网取消后台网络任务、自有资源释放）、`PlaybackLibraryManualLyrics.cs`（`ResilientLyricsProvider` 四参分派与批量纯音乐单事务登记覆盖）、`PlaybackLibraryWorkspace.cs`（Pass 1 `PreferredProvider: null` 守卫、共享数据库锁、社区译文与原词替换后重读）、`PlaybackManualLyricTiming.cs`、`PlaybackTranslations.cs`（统一原词后自动译文调度、手动搜译文与成对切换 API）、`PlaybackTranslationJobs.cs`（批量修订号刷新与三项写入代理）、`TranslationJobListPanel.cs`（三项写入改走协调器并新增右键「手动搜译文…」）、`PersonalLibraryPanel.cs` 与 `SettingsWindow.cs`（双锁备份导出，保留 4 个导出/恢复按钮）。
+- **桌面端 UI、四语本地化与专项验收**：修改 `MainWindow.xaml`、`MainWindow.xaml.cs`、`MainWindowTranslations.cs`（`LyricContent` 顶栏右侧新增「搜译文」，Row 1 新增默认折叠的 `AlbumPreferenceBar` 与 `AlbumApplyProgressBar`，原歌词区整体移至 Row 2，不改动 `PlaybackFooter`）；扩展 `DialogWindows.cs`（`CandidateWindow` 来源筛选 `ComboBox`、专辑偏好条与「应用到整张专辑…」，保留单 `ListBox` 与单只读 `TextBox`）；新增 `TranslationSearchWindow.cs`（双分区候选、双语预览、单曲保存与整专辑应用）；修改 `LibraryPanel.cs`（总览页新增「专辑来源偏好」卡片与超 20 条折叠 `Expander`，维持 4 个 Tab）；新增 `src/LumaLyrics.Core/Localization/album-sources.{zh-Hant,en,ja}.json`（各 56 项，占位符一致）；新增离线确定性验收 `AlbumSourcesVerification.cs`（注册 `--verify-album-sources`）并从 `LocalizationVerification.cs` 抽出共享 `LabelsFit`，`UiThemeVerification.cs` 保留原生抓屏异常记录并在末位抛 `AggregateException`。
+- **单测、构建与 `--verify-ui` 实测结果**：
+  - 构建：`./scripts/build.ps1`（`NuGetAudit=false`）**0 警告、0 错误**。
+  - 全量单测：`./.tools/dotnet/dotnet.exe test LumaLyrics.slnx -c Release -p:NuGetAudit=false` **1,899/1,899 通过**（Core **582/582**、Infrastructure **1,317/1,317**，含新增 `DesktopSyncOrchestrationTests.cs` 20 项，0 失败、0 跳过）。
+  - 独立 `--verify-ui` 专项（`dotnet exec`，各自隔离目录）：`--verify-album-sources` **185/185**（含 4 语 × 6 主题 × 3 宽度 = 72 组双状态栏布局、`LabelsFit`、`AuditButtonBounds` 与零缺失键）、`--verify-manual-lyrics` **42/42**、`--verify-library-manual-lyrics` **27/27**、`--verify-batch-lyrics` **16/16**、`--verify-translations` **145/145**、`--verify-localization` **143/143**、`--verify-lyric-timing` **40/40**、`--verify-lyric-acquisition` **67/67**，全部退出码 0 且无 `failure.txt`。
+  - 默认完整 `--verify-ui`（02:55 无人值守/锁屏环境）：**1,868/1,932** 通过，64 项失败（`failure.txt` 记录 `OverlayCornerVerification.cs:28`、`GlassVisualVerification.cs:41` 的 `Graphics.CopyFromScreen` Win32 错误 6「句柄无效」；其余为控件动画 46、导航交互 7、当前歌词颜色 3、托盘注册恢复 3、悬浮歌词过渡 2 与原生歌曲操作就绪时序 1），均须在已解锁桌面会话下复测；另未在真实桌面 Apple Music 实时媒体会话与线上接口做人工听音回归。
+
 ## 2026-12-07 · 更新桌面端 README 并补充 Android 独立仓库入口
 
 - 在 `README.md` 顶部导航与「下载与安装」后新增独立仓库 [jackie9449/LumaLyrics-Android](https://github.com/jackie9449/LumaLyrics-Android)（最新 `v1.3.16`）入口与桌面备份导入说明，同时修正 `1.2.0` 列表断行并清理文末重复的 Argos 离线翻译段落。

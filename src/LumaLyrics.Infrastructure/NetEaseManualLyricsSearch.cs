@@ -6,8 +6,10 @@ namespace LumaLyrics.Infrastructure;
 public sealed partial class NetEaseTranslationProvider
 {
     public Task<IReadOnlyList<LyricsCandidate>> SearchManualAsync(Track query,CancellationToken token)=>SearchExpandedAsync(query,[],false,token);
+    internal Task<IReadOnlyList<LyricsCandidate>> SearchManualTranslationsAsync(Track query,CancellationToken token)
+        =>SearchExpandedAsync(query,[],false,token,includeTranslations:true);
     public Task<IReadOnlyList<LyricsCandidate>> SearchAutomaticAsync(Track track,IReadOnlyList<LyricsCandidate> known,CancellationToken token)=>SearchExpandedAsync(track,known,true,token);
-    async Task<IReadOnlyList<LyricsCandidate>> SearchExpandedAsync(Track query,IReadOnlyList<LyricsCandidate> known,bool automatic,CancellationToken token)
+    async Task<IReadOnlyList<LyricsCandidate>> SearchExpandedAsync(Track query,IReadOnlyList<LyricsCandidate> known,bool automatic,CancellationToken token,bool includeTranslations=false)
     {
         token.ThrowIfCancellationRequested();var catalog=new List<CatalogSong>();var found=new List<TranslationCandidate>();var unavailable=new List<string>();
         query=TrackMetadata.FromAppleSession(query);
@@ -71,7 +73,7 @@ public sealed partial class NetEaseTranslationProvider
             // Complete ordinary suggestions first so catalogue failures cannot hide them.
             if(!automatic && unavailable.Count==0 && !found.Any(lyric=>RecordingMatches(query,lyric)))
             {
-                var release=await FindLocalizedSongAsync(query,catalog,budget.Token);
+                var release=await FindLocalizedSongAsync(query,catalog,budget.Token,appleBudget:TimeSpan.FromSeconds(10));
                 if(release.Unavailable)unavailable.Add("Apple Music / NetEase");
                 if(release.Song is {} verified)
                 {
@@ -95,7 +97,7 @@ public sealed partial class NetEaseTranslationProvider
         {unavailable.Add(ManualLyricsSearch.Unavailable("NetEase",ex));}
         token.ThrowIfCancellationRequested();
         return new LyricsLookupResult(ManualLyricsSearch.Candidates(query,found.Select(ToCandidate)),unavailable,
-            automatic?found:null,catalogStatus);
+            automatic||includeTranslations?found:null,catalogStatus);
 
         LyricsCandidate ToCandidate(TranslationCandidate lyrics)
         {

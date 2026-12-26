@@ -53,7 +53,16 @@ public sealed record LyricsCandidate(long Id, Track Track, string? SyncedLyrics,
 {
     public string ProviderName {get;init;}="LRCLIB";
     public CatalogRecordingMatch? CatalogMatch {get;init;}
-    public string SourceLabel=>ProviderName=="Metadata"?"录音标题标记":$"{ProviderName} #{Id}";
+    // Preserve the provider-checked JSON across candidate copies without duplicating it in storage.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? VerifiedQqJson { get; init; }
+    public string SourceLabel=>ProviderName switch
+    {
+        "Metadata"=>"录音标题标记",
+        "QqMusic"=>$"QQ 音乐 #{Id}",
+        "Amll"=>$"AMLL TTML #{Id}",
+        _=>$"{ProviderName} #{Id}"
+    };
     public string Content => !string.IsNullOrWhiteSpace(SyncedLyrics)?SyncedLyrics:PlainLyrics??"";
     public override string ToString() => $"{Track.Title} · {Track.Artist}\n{Track.Album} · {Track.DurationMs / 1000:0}s · {(Instrumental ? "纯音乐" : SyncedLyrics is not null ? "同步歌词" : "静态歌词")} · {SourceLabel}";
 }
@@ -71,17 +80,34 @@ public sealed record CatalogRecordingMatch(string ProviderName,long Id,Track Sou
         =>candidate.ProviderName==ProviderName && candidate.Id==Id && candidate.Track==SourceTrack
             && !MatchRules.HasConflictingLiveAnnotations(track,SourceTrack)
             && MatchesLocal(track,PublishedTrack,LocalizedTrack)
-            && (ProviderName=="LRCLIB"?ConfirmsLocalizedSource():PlausibleDuration(track.DurationMs,SourceTrack.DurationMs));
+            && (ProviderName=="LRCLIB"?ConfirmsLocalizedSource():ProviderName=="QqMusic"
+                ?ConfirmsQqSource()
+                :PlausibleDuration(track.DurationMs,SourceTrack.DurationMs));
+
+    bool ConfirmsQqSource()=>Id>0 && PlausibleDuration(PublishedTrack.DurationMs,LocalizedTrack.DurationMs)
+        && SourceTrack.DurationMs is >0 && MatchRules.SameStrictRecordingVersion(PublishedTrack,LocalizedTrack)
+        && (MatchesQqEdition(LocalizedTrack,SourceTrack) || MatchesQqEdition(PublishedTrack,SourceTrack));
+
+    public static bool MatchesQqEdition(Track expected,Track source)=>
+        MatchRules.SameStrictRecordingVersion(expected,source) && SameName(expected.Title,source.Title)
+        && MatchRules.ArtistCreditsCover(expected.Artist,source.Artist,0)
+        && MatchRules.CatalogAlbumMatches(expected.Album,source.Album)
+        && PlausibleDuration(expected.DurationMs,source.DurationMs);
 
     bool ConfirmsLocalizedSource()
     {
-        if(Id<=0 || !PlausibleDuration(PublishedTrack.DurationMs,LocalizedTrack.DurationMs) || SourceTrack.DurationMs is not >0)
+        if(Id<=0 || !PlausibleDuration(PublishedTrack.DurationMs,LocalizedTrack.DurationMs) ||
+            SourceTrack.DurationMs is not >0 || !MatchRules.SameRecordingVersion(PublishedTrack,LocalizedTrack))
             return false;
-        double delta=Math.Abs(SourceTrack.DurationMs.Value-LocalizedTrack.DurationMs!.Value);
-        return delta<=2000 && (MatchRules.AlbumMatches(LocalizedTrack.Album,SourceTrack.Album) || delta<=1000)
-            && MatchRules.SameRecordingVersion(PublishedTrack,LocalizedTrack)
-            && SameName(LocalizedTrack.Title,SourceTrack.Title) && SameName(LocalizedTrack.Artist,SourceTrack.Artist)
-            && MatchRules.SameRecordingVersion(LocalizedTrack,SourceTrack);
+        return MatchesSourceEdition(LocalizedTrack) || MatchesSourceEdition(PublishedTrack);
+
+        bool MatchesSourceEdition(Track edition)
+        {
+            double delta=Math.Abs(SourceTrack.DurationMs.Value-edition.DurationMs!.Value);
+            return delta<=2000 && (MatchRules.AlbumMatches(edition.Album,SourceTrack.Album) || delta<=1000)
+                && SameName(edition.Title,SourceTrack.Title) && SameName(edition.Artist,SourceTrack.Artist)
+                && MatchRules.SameRecordingVersion(edition,SourceTrack);
+        }
     }
 
     public static bool PlausibleDuration(double? first,double? second)

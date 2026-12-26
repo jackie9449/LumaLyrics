@@ -55,5 +55,15 @@ internal static class NativeWindow
         x=Math.Clamp(x,area.Left,Math.Max(area.Left,area.Right-width)); y=Math.Clamp(y,area.Top,Math.Max(area.Top,area.Bottom-height));
         SetWindowPos(h,0,x,y,0,0,0x15);
     }
+    internal static void PlaceWithin(Window w,LumaLyrics.Infrastructure.OverlayBounds requested,System.Drawing.Rectangle area)
+    {
+        var h=Handle(w);if(h==0)return;
+        var limited=LumaLyrics.Infrastructure.OverlayScreenLayout.Contain(requested,new(area.Left,area.Top,area.Width,area.Height));
+        int width=(int)Math.Floor(limited.Width),height=(int)Math.Floor(limited.Height);
+        int x=Math.Clamp((int)Math.Round(limited.Left),area.Left,area.Right-width);
+        int y=Math.Clamp((int)Math.Round(limited.Top),area.Top,area.Bottom-height);
+        var bounds=Bounds(w);if(bounds.Left==x && bounds.Top==y && bounds.Width==width && bounds.Height==height)return;
+        SetWindowPos(h,0,x,y,width,height,0x14); // SWP_NOACTIVATE | SWP_NOZORDER
+    }
     public static void ClampVisible(Window w) { var p=Location(w); Place(w,p.Left,p.Top); }
 }

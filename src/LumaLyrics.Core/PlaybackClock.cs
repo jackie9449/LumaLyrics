@@ -19,6 +19,17 @@ public sealed class PlaybackClock(TimeProvider? provider = null) : IPlaybackCloc
             return position;
         }
     }
+    // Deadline consumers must refresh when the source evidence expires, even
+    // if there is no upcoming lyric or the position is clamped at track end.
+    public long? EvidenceExpiryDelayMs
+    {
+        get
+        {
+            if (!valid || !advancing) return null;
+            double remaining = 90000 - evidenceAgeMs - time.GetElapsedTime(evidenceTicks, time.GetTimestamp()).TotalMilliseconds;
+            return remaining < 0 ? null : Math.Max(1L, (long)Math.Floor(remaining) + 1);
+        }
+    }
     double? At(long ticks)
     {
         if(!valid || advancing && evidenceAgeMs+time.GetElapsedTime(evidenceTicks,ticks).TotalMilliseconds>90000)return null;

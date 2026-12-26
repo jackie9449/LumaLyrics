@@ -49,6 +49,38 @@ public class TranslationProviderTests
         Assert.Equal(lyricFetches,found.TranslationCandidates!.Select(candidate=>candidate.Id));
         if(expectedFetches==3)Assert.Equal(chineseOriginal,found.TranslationCandidates![2].Translated);
     }
+    [Theory]
+    [InlineData("",false,false,"empty-original")]
+    [InlineData("",false,true,"uncollected")]
+    [InlineData("",true,false,"instrumental-flag")]
+    [InlineData("[00:00]Instrumental only",false,false,"instrumental-text")]
+    [InlineData("[00:01]Synthetic lyric A",false,false,"original-returned")]
+    public async Task DiagnosticEventsDescribeResponseWithoutPrivateContent(string original,bool noLyric,bool uncollected,string outcome)
+    {
+        var directory=Directory.CreateTempSubdirectory("netease-diagnostic-fixture-");
+        try
+        {
+            var log=new AppLog(directory.FullName){VerboseEnabled=true};
+            using var provider=new NetEaseTranslationProvider(new Handler((request,_)=>
+            {
+                if(request.RequestUri!.AbsolutePath.Contains("/search/"))
+                    return Task.FromResult(Response(JsonSerializer.Serialize(new{code=200,result=new{songs=new[]{
+                        new{id=42,name=Track.Title,artists=new[]{new{name=Track.Artist}},album=new{name=Track.Album},duration=Track.DurationMs}}}})));
+                return Task.FromResult(Response(JsonSerializer.Serialize(new{code=200,nolyric=noLyric,uncollected,lrc=new{lyric=original},tlyric=new{lyric="Synthetic translation secret"}})));
+            }),TimeSpan.Zero,log:log);
+            await provider.LookupAsync(Track,default);
+            var messages=string.Join("\n",log.ReadFilteredLines().Lines);
+            Assert.Contains("event=lyric-response songId=42",messages);
+            Assert.Contains("outcome="+outcome,messages);
+            Assert.Contains("event=recording-selection",messages);
+            Assert.DoesNotContain("Synthetic lyric A",messages);
+            Assert.DoesNotContain("Synthetic translation secret",messages);
+            Assert.DoesNotContain(Track.Title,messages);
+            Assert.DoesNotContain(Track.Artist,messages);
+        }
+        finally{directory.Delete(true);}
+    }
+
     [Fact] public async Task RejectsMalformedAndOversizedResponses()
     {
         foreach(var content in new[]{"<html>bad",new string('x',2*1024*1024+1),"{\"code\":403}"})

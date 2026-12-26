@@ -37,15 +37,26 @@ internal sealed class GlassMaterialSurface : FrameworkElement
         switch(a.Material)
         {
             case "liquid":
-                highlight=Gradient(1,("#16FFFFFF",0),("#00FFFFFF",.32),("#00000000",.7),("#10060E1D",1));
-                meniscus=Frozen(new Pen(Gradient(1,("#00FFFFFF",0),("#00FFFFFF",.4),("#16030B1B",1)),3));
+                double strength=.32+.68*a.GlassIntensity;
+                highlight=Vertical(("#99FFFFFF",0),("#26FFFFFF",.025),("#00FFFFFF",.16),
+                    ("#00060E1D",.81),("#18060E1D",1));
+                meniscus=Frozen(new Pen(Vertical(("#00030B1B",.58),("#12030B1B",.85),("#50030B1B",1)),4));
                 if(a.Border)
                 {
-                    double strength=.46+.5*a.GlassIntensity;
-                    rim=Frozen(new Pen(Gradient(strength,("#F2FFFFFF",0),("#66FFFFFF",.15),("#0DFFFFFF",.46),("#A8FFFFFF",1)),1));
-                    innerRim=Frozen(new Pen(Gradient(1,("#33FFFFFF",0),("#00FFFFFF",.36),("#12010B1B",1)),1));
+                    // 315° to 135°: strongest reflection at the upper left, a second glint opposite.
+                    rim=Frozen(new Pen(Gradient(strength,("#FFFFFFFF",0),("#BCFFFFFF",.14),
+                        ("#20FFFFFF",.42),("#42031022",.62),("#88FFFFFF",.86),("#F4FFFFFF",1)),1.25));
+                    innerRim=Frozen(new Pen(Vertical(("#94FFFFFF",0),("#28FFFFFF",.21),
+                        ("#0AFFFFFF",.56),("#52FFFFFF",1)),1));
                 }
                 break;
+
+                LinearGradientBrush Vertical(params (string Color,double Position)[] stops)
+                {
+                    var brush=new LinearGradientBrush{StartPoint=new(.5,0),EndPoint=new(.5,1),Opacity=strength};
+                    foreach(var stop in stops)brush.GradientStops.Add(new(OverlaySurface.ColorOf(stop.Color),stop.Position));
+                    return Frozen(brush);
+                }
             case "frost":
                 highlight=Gradient(1,("#20FFFFFF",0),("#04FFFFFF",.55),("#0BFFFFFF",1));
                 if(a.Border)rim=Frozen(new Pen(Gradient(1,("#9CFFFFFF",0),("#18FFFFFF",.5),("#20A6AEB8",1)),1));
@@ -80,7 +91,7 @@ internal sealed class GlassMaterialSurface : FrameworkElement
         if(a.Material=="liquid")
         {
             // Wide, soft reflection and a neutral meniscus rather than a colored neon glow.
-            var reflection=new RadialGradientBrush(Colors.White,Colors.Transparent){Center=new(light.X,-.2),GradientOrigin=new(light.X,-.2),RadiusX=.85,RadiusY=2.3,Opacity=(.07+(active?.055:0))*a.GlassIntensity};
+            var reflection=new RadialGradientBrush(Colors.White,Colors.Transparent){Center=new(light.X,-.04),GradientOrigin=new(light.X,-.04),RadiusX=.7,RadiusY=.42,Opacity=(.14+(active?.08:0))*a.GlassIntensity};
             dc.DrawRectangle(reflection,null,bounds);
         }
         if(highlight is not null)dc.DrawRectangle(highlight,null,bounds);

@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     System.Drawing.Icon? trayIcon;
     SettingsWindow? settingsWindow;
     LyricsDocument? displayed; int currentIndex=-2; DateTime manualUntil, pausedSince; string? hotkeyError;
+    readonly OverlayBlankHideTracker blankHideTracker=new();
     long lastDisplayedPosSec=long.MinValue,lastDisplayedDurSec=long.MinValue;
     int lastQualityKind=-1;
     bool lastMainVisible=true;
@@ -49,18 +50,32 @@ public partial class MainWindow : Window
         settings = loadedSettings ?? store.Load();
         store.Logger.VerboseEnabled = settings.VerboseDiagnostics;
         UiText.SetLanguage(settings.UiLanguage);AppMotion.SetEnabled(this,true);AppMotion.Configure(settings.ReduceMotion);ThemeManager.Apply(settings.UiTheme,applicationScope:Resources);
-        InitializeComponent();Icon=ApplicationIcon.CreateWindowIcon();AppMotion.SetIsSelected(LyricsNav,true);DataContext=vm;coordinator=new(Dispatcher,store,settings);
+        InitializeComponent();Icon=ApplicationIcon.CreateWindowIcon();AppMotion.SetIsSelected(LyricsNav,true);DataContext=vm;
+        coordinator=Environment.GetCommandLineArgs().Contains("--verify-ui") && Environment.GetCommandLineArgs().Contains("--verify-album-sources")
+            ? CreateAlbumVerificationCoordinator() : new(Dispatcher,store,settings);
         LocalPlaybackShortcut.Attach(this,()=>HandleGlobalShortcut(ShortcutAction.PlayPause));
         BrandLatinSuffix.Visibility=UiText.Language is "en" or "ja"?Visibility.Collapsed:Visibility.Visible;
         ChineseScriptHost.Content=ChineseScriptDisplay.CreateSelector(coordinator);
         FooterActions.SizeChanged+=(_,_)=>ApplyFooterLayout();
         playbackBridge=new(coordinator, log:store.Logger, diagnosticStep:LogHandoffStep);
-        playbackSidebar=new(this,PlaybackQueueHost,playbackBridge.ReadQueueAsync,token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),()=>_=ShowMusicLibraryAsync(),()=>playbackBridge.IsBusy,playbackBridge.PlayQueueAsync,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},playbackBridge.ReorderQueueAsync);PlaybackQueueHost.Child=playbackSidebar.View;playbackBridge.HandoffCompleted+=playbackSidebar.RequestRefresh;SetPlaybackQueueVisible(settings.ShowPlaybackQueue,false);
+        playbackSidebar=new(this,PlaybackQueueHost,playbackBridge.ReadSharedQueueAsync,token=>Task.Run(()=>new MusicLibraryCatalog(store.Root,settings.LibraryPath).Load(token),token),()=>_=ShowMusicLibraryAsync(),()=>playbackBridge.IsBusy,playbackBridge.PlayQueueAsync,()=>{if(IsVisible && WindowState!=WindowState.Minimized)Activate();},playbackBridge.ReorderQueueAsync,playbackBridge.InvalidateSharedQueue);PlaybackQueueHost.Child=playbackSidebar.View;playbackBridge.HandoffStarting+=SharedQueueHandoffStarted;playbackBridge.HandoffCompleted+=SharedQueueHandoffCompleted;SetPlaybackQueueVisible(settings.ShowPlaybackQueue,false);
         ArtworkBorder.SizeChanged+=(_,_)=>ClipArtwork();Body.SizeChanged+=(_,_)=>ApplyPlaybackLayout();
         ArtworkMat.SizeChanged+=(_,_)=>ClipArtwork();
         overlay=new(this,vm,settings);
         RefreshMainTranslationToggle();
         SelectUiTheme(settings.UiTheme,false);
+        coordinator.Updated+=RefreshAlbumControls;
+        coordinator.Updated+=RefreshBackgroundTasks;
+        coordinator.OfflineChanged+=RefreshBackgroundTasks;
+        coordinator.AlbumApply.Changed+=RefreshAlbumControls;
+        Closed+=(_,_)=>{
+            coordinator.Updated-=RefreshAlbumControls;
+            coordinator.Updated-=RefreshBackgroundTasks;
+            coordinator.OfflineChanged-=RefreshBackgroundTasks;
+            coordinator.AlbumApply.Changed-=RefreshAlbumControls;
+            coordinator.Updated-=Update;
+        };
+        RefreshAlbumControls();RefreshBackgroundTasks();
         coordinator.Updated+=Update; coordinator.DecodedArtworkChanged+=ApplyDecodedArtwork;
         // Timeline text/position must be ready for rendering, rather than waiting
         // behind ordinary input work at Background priority.
@@ -82,7 +97,7 @@ public partial class MainWindow : Window
     {
         var theme=AppThemes.Find(id);settings.UiTheme=theme.Id;ThemeManager.Apply(theme.Id,artworkPalette,applicationScope:Resources);
         ApplyThemeIdentity();
-        StyleLyricLines(-1,currentIndex);
+        StyleLyricLines(-1,currentIndex);SyncImmersiveLyrics();
         if(persist)coordinator.SaveSettings();
     }
     void ClipArtwork()
@@ -171,17 +186,19 @@ public partial class MainWindow : Window
         lastDisplayedDurSec=long.MinValue;
         lastQualityKind=-1;
         var s=coordinator.Snapshot;
-        vm.Title=coordinator.ActiveTrack?.Title is {Length:>0} t?t:UiText.T("等待播放");vm.Artist=s is null?coordinator.ManualTrack is { } mt?UiText.F($"{mt.Artist} · {mt.Album} · 手动浏览"):UiText.T("打开 Apple Music，播放你喜欢的歌"):$"{s.Track.Artist} · {s.Track.Album}";
-        vm.Status=s is null?UiText.T("等待 Apple Music"):UiText.F($"已连接 · {(s.Status==PlayState.Playing?UiText.T("正在播放"):s.Status==PlayState.Paused?UiText.T("已暂停"):UiText.T("已停止"))}");
+        vm.Title=coordinator.ActiveTrack?.Title is {Length:>0} t?t:UiText.T("等待播放");vm.Artist=s is null?coordinator.ManualTrack is { } mt?UiText.F($"{mt.Artist} · {mt.Album} · 手动浏览"):UiText.T("打开播放器，播放你喜欢的歌"):$"{s.Track.Artist} · {s.Track.Album}";
+        vm.Status=s is null?UiText.T("等待可用播放器"):UiText.F($"已连接 · {(s.Status==PlayState.Playing?UiText.T("正在播放"):s.Status==PlayState.Paused?UiText.T("已暂停"):UiText.T("已停止"))}")+" · "+(PlaybackSessions.IsApple(s.SessionId)?"Apple Music":s.SessionId);
         UpdateSeekCapability(s);ValidateSeek(s);
         vm.CanPlay=s is not null && (s.Status==PlayState.Playing?s.CanPause:s.CanPlay); vm.CanNext=s?.CanNext==true;vm.CanPrevious=s?.CanPrevious==true;vm.CanSeek=CanSeek(s);
         vm.IsPlaying=s?.Status==PlayState.Playing;
         vm.LyricStatus=DisplayLyricsStatus();vm.Duration=s?.Track.DurationMs is >0 and var duration && double.IsFinite(duration)?duration:1;
         overlay.RefreshTranslationToggle();
+        overlay.RefreshOffsetDisplay();
         RefreshMainTranslationToggle();
         ChineseScriptHost.Visibility=ChineseScriptVisibility.ShouldShow(coordinator.Document,settings.ShowChineseTranslation)?Visibility.Visible:Visibility.Collapsed;
         ApplyFooterLayout();
         vm.Library=UiText.Status(coordinator.LibraryStatus.ToString())+"\n"+UiText.Status(coordinator.ArtworkStatus.ToString());
+        if(playbackBridge.ObserveSharedQueueContext()){playbackSidebar.SharedQueueInvalidated(true);musicLibrary?.SharedQueueInvalidated(true);}
         musicLibrary?.SetNowPlaying(coordinator.ActiveTrack,s?.Status==PlayState.Playing);
         musicLibrary?.ObserveArtworkProgress(coordinator.ArtworkStatus);
         playbackSidebar.ObserveTrack(coordinator.ActiveTrack);playbackSidebar.ObserveArtwork(coordinator.ArtworkStatus);
@@ -189,6 +206,7 @@ public partial class MainWindow : Window
         vm.Offset=UiText.F($"歌词偏移 {(coordinator.Binding?.OffsetMs ?? 0)/1000:+0.0;-0.0;0.0} 秒");
         if(!ReferenceEquals(displayed,coordinator.Document) || !ReferenceEquals(displayedTranslation,coordinator.Translation) || displayedTranslationEnabled!=settings.ShowChineseTranslation || displayedChineseScript!=ChineseScriptDisplay.Normalize(settings.ChineseScript))BuildLyrics();
         if(EmptyState.Visibility==Visibility.Visible)EmptyHint.Text=vm.LyricStatus;
+        RefreshMainTypography();
         Tick();
     }
     void BuildLyrics()
@@ -198,6 +216,7 @@ public partial class MainWindow : Window
         StopLyricScrollAnimation();
         for(int i=0;i<lyricBlocks.Count;i++)ClearLyricRowClocks(lyricBlocks[i],translationBlocks[i]);
         displayed=coordinator.Document;displayedTranslation=coordinator.Translation;displayedTranslationEnabled=settings.ShowChineseTranslation;currentIndex=-2;lyricBlocks.Clear();translationBlocks.Clear();LyricLines.Children.Clear();
+        InvalidateMainTypography();
         displayedChineseScript=ChineseScriptDisplay.Normalize(settings.ChineseScript);
         displayOriginalLines=displayed is null?[]:displayed.IsSynced?displayed.Groups.Select(g=>g.Text).ToArray():displayed.Raw.Split('\n');
         displayTranslationLines=displayed?.IsSynced==true?Enumerable.Range(0,displayed.Groups.Count).Select(i=>displayedTranslation?.TextAt(i)??"").ToArray():[];
@@ -272,6 +291,9 @@ public partial class MainWindow : Window
         if(s?.Status==PlayState.Paused) { if(pausedSince==DateTime.MinValue)pausedSince=DateTime.UtcNow; }else pausedSince=DateTime.MinValue;
         overlay.SetPauseFade(!overlay.AppearanceEditing && settings.FadeOnPause && pausedSince!=DateTime.MinValue && DateTime.UtcNow-pausedSince>TimeSpan.FromSeconds(10));
         int index=displayed?.IsSynced==true && p.HasValue?displayed.FindIndex(p.Value,coordinator.Binding?.OffsetMs ?? 0,settings.GlobalOffsetMs):-1;
+        bool blankActive=s?.Status==PlayState.Playing && displayed?.IsSynced==true && !displayed.Instrumental && p.HasValue && !overlay.AppearanceEditing;
+        bool isBlankInterval=index<0 || index>=displayOriginalLines.Length || string.IsNullOrWhiteSpace(displayOriginalLines[index]);
+        overlay.SetBlankHidden(blankHideTracker.Update(blankActive,isBlankInterval,s?.Track.Fingerprint,settings.OverlayBlankHideSeconds,DateTime.UtcNow));
         if(index!=currentIndex)
         {
             int old=currentIndex;currentIndex=index;
@@ -285,7 +307,8 @@ public partial class MainWindow : Window
         bool translate=settings.ShowChineseTranslation && displayed?.Instrumental!=true && displayed?.IsSynced==true && p.HasValue;
         vm.CurrentTranslation=translate && index>=0?displayTranslationLines[index]:"";
         vm.NextTranslation=translate && index+1<displayTranslationLines.Length?displayTranslationLines[index+1]:"";
-        var desired=s?.Status==PlayState.Playing && (mainVisible||overlay.IsVisible)?33:500;
+        SyncImmersiveLyrics();
+        var desired=s?.Status==PlayState.Playing && (mainVisible||overlay.IsVisible||ImmersiveVisible)?33:500;
         if(timer.Interval.TotalMilliseconds!=desired)timer.Interval=TimeSpan.FromMilliseconds(desired);
         lastMainVisible=mainVisible;
     }
@@ -296,6 +319,7 @@ public partial class MainWindow : Window
         bool lineChange=(oldIndex>=0 && newIndex>=0) || (boundaryTransition && (oldIndex>=0 || newIndex>=0));
         bool motion=lineChange && !settings.ReduceMotion && SystemParameters.ClientAreaAnimation;
         var design=ThemeDesign.For(settings.UiTheme);
+        var typography=MainTypography;ApplyMainTypographyIfNeeded(typography);
         var textColor=((SolidColorBrush)FindResource("TextBrush")).Color;
         var mutedColor=((SolidColorBrush)FindResource("MutedBrush")).Color;
         var duration=TimeSpan.FromMilliseconds(260);
@@ -310,11 +334,11 @@ public partial class MainWindow : Window
             if(!motion)ClearLyricRowClocks(line,translated);
             if(!lineChange)
             {
-                line.FontSize=Math.Clamp(34*playbackTextScale*design.LyricScale,27,38.08);
+                line.FontSize=typography.Size is {} customSize?Math.Clamp(customSize*playbackTextScale,18,96):Math.Clamp(34*playbackTextScale*design.LyricScale,27,38.08);
                 line.LineHeight=line.FontSize*1.45;
-                line.FontWeight=design.Id=="bauhaus"?FontWeights.SemiBold:design.Weight;
+                line.FontWeight=DesktopLyricFontRendering.Weight(typography,design.Id);
                 line.Margin=paired?new Thickness(0):new Thickness(0,0,0,14*playbackTextScale);
-                translated.FontSize=19*playbackTextScale;
+                translated.FontSize=typography.Size is {} selectedSize?Math.Max(12,selectedSize*19/34*playbackTextScale):19*playbackTextScale;
                 translated.LineHeight=translated.FontSize*1.5;
                 translated.Margin=new(0,2,0,16*playbackTextScale);
                 line.Foreground=new SolidColorBrush(color);
@@ -458,12 +482,12 @@ public partial class MainWindow : Window
         ApplyPlaybackLayout();
     }
     public void Restore() {Show();WindowState=WindowState.Normal;Activate();NativeWindow.ClampVisible(this);}
-    public void ToggleOverlay() {if(overlay.IsVisible)overlay.Hide();else {overlay.Show();NativeWindow.ClampVisible(overlay);}settings.OverlayVisible=overlay.IsVisible;coordinator.SaveSettings();}
+    public void ToggleOverlay() {if(overlay.IsVisible)overlay.Hide();else {overlay.Show();overlay.HandleDisplayChanged();overlay.EnsureVisibleBounds();}settings.OverlayVisible=overlay.IsVisible;coordinator.SaveSettings();}
     void ToggleOverlayClicked(object s,RoutedEventArgs e)=>ToggleOverlay();
     async void PlayClicked(object s,RoutedEventArgs e)=>await ControlAsync(coordinator.Snapshot?.Status==PlayState.Playing?"pause":"play");
     async void NextClicked(object s,RoutedEventArgs e)=>await ControlAsync("next");
     async void PreviousClicked(object s,RoutedEventArgs e)=>await ControlAsync("previous");
-    async Task ControlAsync(string action,double? position=null) {if(!await coordinator.Source.ControlAsync(action,position))MessageBox.Show(this,UiText.T("播放器未接受此操作。"),UiText.T("浮光歌词"));}
+    async Task ControlAsync(string action,double? position=null) {if(coordinator.Snapshot is not { } expected)return;if(!await coordinator.Source.ControlAsync(action,position,expected))MessageBox.Show(this,UiText.T("播放器未接受此操作。"),UiText.T("浮光歌词"));}
     internal async Task ControlOverlayPlaybackAsync(string action)
     {
         var snapshot=coordinator.Snapshot;if(snapshot is null)return;
@@ -471,9 +495,12 @@ public partial class MainWindow : Window
         bool allowed=action switch{"previous"=>snapshot.CanPrevious,"next"=>snapshot.CanNext,"pause"=>snapshot.CanPause,"play"=>snapshot.CanPlay,_=>false};
         if(allowed)await ControlAsync(action);
     }
-    void EarlierClicked(object s,RoutedEventArgs e)=>coordinator.SetOffset((coordinator.Binding?.OffsetMs ?? 0)-100);
-    void LaterClicked(object s,RoutedEventArgs e)=>coordinator.SetOffset((coordinator.Binding?.OffsetMs ?? 0)+100);
-    void ResetOffsetClicked(object s,RoutedEventArgs e)=>coordinator.SetOffset(0);
+    internal (bool Available,double OffsetMs) GetOverlayOffsetState()=>(coordinator.Binding is not null,coordinator.Binding?.OffsetMs ?? 0);
+    internal void AdjustOverlayOffset(double deltaMs)=>coordinator.SetOffset((coordinator.Binding?.OffsetMs ?? 0)+deltaMs);
+    internal void ResetOverlayOffset()=>coordinator.SetOffset(0);
+    void EarlierClicked(object s,RoutedEventArgs e)=>AdjustOverlayOffset(-100);
+    void LaterClicked(object s,RoutedEventArgs e)=>AdjustOverlayOffset(100);
+    void ResetOffsetClicked(object s,RoutedEventArgs e)=>ResetOverlayOffset();
     async void RetryClicked(object s,RoutedEventArgs e)=>await coordinator.LookupAsync(true);
     void ImportClicked(object s,RoutedEventArgs e)=>new ImportWindow(coordinator,null){Owner=this}.ShowDialog();
     void OnDragOver(object s,DragEventArgs e) {e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;}
@@ -520,7 +547,7 @@ public partial class MainWindow : Window
         if(preferences.IsVisible)preferences.Activate();
     }
     void PowerModeChanged(object s,PowerModeChangedEventArgs e) {if(e.Mode==PowerModes.Resume)Dispatcher.BeginInvoke(()=>coordinator.Resume());}
-    void DisplayChanged(object? s,EventArgs e)=>Dispatcher.BeginInvoke(()=>{NativeWindow.ClampVisible(this);overlay.EnsureVisibleBounds();});
+    void DisplayChanged(object? s,EventArgs e)=>Dispatcher.BeginInvoke(()=>{if(quitting)return;NativeWindow.ClampVisible(this);overlay.HandleDisplayChanged();});
     void OnClosing(object? s,CancelEventArgs e) {if(quitting)return;e.Cancel=true;if(settings.CloseToTray && CanRecoverOverlay){Hide();coordinator.SaveSettings();}else _=QuitAsync();}
     public async Task QuitAsync()
     {
@@ -529,7 +556,7 @@ public partial class MainWindow : Window
         ++artworkFadeVersion;ArtworkOutgoing.BeginAnimation(OpacityProperty,null);ArtworkOutgoing.Source=null;
         StopLyricScrollAnimation();
         for(int i=0;i<lyricBlocks.Count;i++)ClearLyricRowClocks(lyricBlocks[i],translationBlocks[i]);
-        playbackBridge.HandoffCompleted-=playbackSidebar.RequestRefresh;playbackSidebar.Dispose();musicLibrary?.Dispose();appearanceWindow?.Close();CloseEmbeddedPage();settingsWindow?.Close();overlay.Close();await coordinator.DisposeAsync();Close();System.Windows.Application.Current.Shutdown();
+        playbackBridge.HandoffStarting-=SharedQueueHandoffStarted;playbackBridge.HandoffCompleted-=SharedQueueHandoffCompleted;playbackSidebar.Dispose();musicLibrary?.Dispose();playbackBridge.DisposeSharedQueue();appearanceWindow?.Close();CloseEmbeddedPage();settingsWindow?.Close();immersiveWindow?.Close();overlay.Close();await coordinator.DisposeAsync();Close();System.Windows.Application.Current.Shutdown();
     }
     async Task CaptureAsync(string directory)
     {

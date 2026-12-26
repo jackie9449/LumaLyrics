@@ -46,6 +46,7 @@ public partial class MainWindow
             checks["playlists.enterOpensDetail"]=browser.SelectedPlaylist?.Id==sample.Id;
             checks["playlists.originalOrderAndDuplicates"]=browser.PlaylistTracks.Items.Cast<MusicLibraryView.PlaylistTrack>().Select(r=>r.Song.PersistentId).SequenceEqual(new[]{"b","a","b","a"});
             await Search("星光");checks["playlists.detailFilterKeepsOccurrenceNumbers"]=browser.PlaylistTracks.Items.Cast<MusicLibraryView.PlaylistTrack>().Select(r=>r.Number).SequenceEqual(new[]{1,3});
+            await Search("星");await Search("星光");checks["playlists.indexRetainsExactOccurrences"]=browser.PlaylistTracks.Items.Cast<MusicLibraryView.PlaylistTrack>().Select(r=>r.Number).SequenceEqual(new[]{1,3});
             Click(Play());await browser.ActivePlayback!;checks["playlists.playUsesEntireSelectedPlaylist"]=played.SequenceEqual(new[]{sample.Id}) && activations==1;
             fail=true;Click(Play());await browser.ActivePlayback!;checks["playlists.unconfirmedDoesNotActivate"]=activations==1 && browser.StatusText=="歌单未获确认";fail=false;
             Click(Play());var slow=browser.ActivePlayback!;browser.OpenPlaylist(others[0]);Click(Play());await Task.WhenAll(slow,browser.ActivePlayback!);

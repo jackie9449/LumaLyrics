@@ -40,6 +40,7 @@ public sealed class SettingsWindow : Window
         appPanel.Children.Add(Text(UiText.T("悬浮歌词拥有自己的外观，不会随这里的选择改变。"),12));
         var gallery=new System.Windows.Controls.Primitives.UniformGrid{Columns=2,Margin=new(-6,6,-6,0)};appPanel.Children.Add(gallery);
         gallery.SizeChanged+=(_,e)=>{int columns=e.NewSize.Width>=590?2:1;if(gallery.Columns!=columns)gallery.Columns=columns;};
+        var desktopFonts=new DesktopLyricFontPanel(coordinator);
         foreach(var theme in AppThemes.All)
         {
             var card=new StackPanel();card.Children.Add(new ThemePreview(theme){Height=106,IsHitTestVisible=false});
@@ -49,9 +50,10 @@ public sealed class SettingsWindow : Window
             var caption=Text(UiText.T(theme.Caption),11);caption.Margin=new(2,6,2,1);caption.TextWrapping=TextWrapping.Wrap;card.Children.Add(caption);
             var option=new RadioButton{Content=card,Tag=theme.Id,GroupName="ApplicationTheme",HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new(6),Padding=new(12),IsChecked=AppThemes.Find(settings.UiTheme).Id==theme.Id};
             option.SetResourceReference(StyleProperty,"ThemeChoice");AutomationProperties.SetName(option,UiText.F($"{UiText.T(theme.Name)}应用主题"));
-            option.Checked+=(_,_)=>changeApplicationTheme(theme.Id);
+            option.Checked+=(_,_)=>{changeApplicationTheme(theme.Id);desktopFonts.SelectTheme(theme.Id);};
             themeChoices.Add(theme.Id,option);gallery.Children.Add(option);
         }
+        appPanel.Children.Add(desktopFonts);
         tabs.Items.Add(Tab(UiText.T("应用界面"),appPanel));
 
         tabs.Items.Add(Tab(UiText.T("悬浮歌词"),overlayHost));
@@ -65,6 +67,7 @@ public sealed class SettingsWindow : Window
         Closing+=(_,_)=>{closingSettings=true;overlayEditor?.Close();};
 
         var general=new StackPanel();
+        general.Children.Add(new PlayerSessionsPanel(coordinator));
         general.Children.Add(Text(UiText.T("常规选项修改后，点击下方“保存常规设置”。"),12));
         var nativeOriginal=DialogUi.Check(general,UiText.T("优先获取 Apple Music 已加载的原语言歌词（本机只读）"),settings.AppleMusicOriginalLyrics);
         general.Children.Add(Text(UiText.T("先在 Apple Music 展开当前歌曲的动态歌词，再重新查词。只接收可核对的时间轴；后台不会打开原生窗口或歌词面板。已有可靠缓存与手动绑定优先保留。"),12));
@@ -77,6 +80,15 @@ public sealed class SettingsWindow : Window
         var close=DialogUi.Check(general,UiText.T("关闭主窗口后继续在托盘运行"),settings.CloseToTray);
         var reduce=DialogUi.Check(general,UiText.T("减少界面动画（含歌词切换）"),settings.ReduceMotion);
         var fade=DialogUi.Check(general,UiText.T("暂停 10 秒后淡出悬浮歌词"),settings.FadeOnPause);
+        general.Children.Add(new OverlayMonitorPanel(()=>Owner as MainWindow));
+        var blankHideLabel=Text(UiText.T("短暂器乐段隐藏阈值"),12);blankHideLabel.Margin=new(0,4,0,4);general.Children.Add(blankHideLabel);
+        var blankHide=new ComboBox{SelectedValuePath="Tag",Margin=new(0,0,0,8),MinWidth=160,HorizontalAlignment=HorizontalAlignment.Left};
+        AutomationProperties.SetName(blankHide,UiText.T("短暂器乐段隐藏阈值"));
+        foreach(int seconds in OverlayBlankHidePolicy.Presets)
+            blankHide.Items.Add(new ComboBoxItem{Tag=seconds,Content=seconds==0?UiText.T("不隐藏"):UiText.T($"{seconds} 秒")});
+        blankHide.SelectedValue=OverlayBlankHidePolicy.NormalizeSeconds(settings.OverlayBlankHideSeconds);
+        if(blankHide.SelectedIndex<0)blankHide.SelectedValue=10;
+        general.Children.Add(blankHide);
         var offset=DialogUi.Field(general,UiText.T("全局歌词偏移（毫秒；正数延后，负数提前）"),settings.GlobalOffsetMs.ToString());
         bool originalStartup=StartupEnabled();
         var startup=DialogUi.Check(general,UiText.T("登录 Windows 时启动（默认关闭）"),originalStartup);
@@ -88,11 +100,12 @@ public sealed class SettingsWindow : Window
             catch(Exception ex){MessageBox.Show(Owner ?? this,UiText.T("开机启动保存失败：")+UiText.Status(ex.Message));return;}
             settings.AppleMusicOriginalLyrics=nativeOriginal.IsChecked==true;settings.OnlineLookup=online.IsChecked==true;settings.AutoPrefetchLibrary=prefetch.IsChecked==true;
             settings.CloseToTray=close.IsChecked==true;settings.ReduceMotion=reduce.IsChecked==true;settings.FadeOnPause=fade.IsChecked==true;
+            settings.OverlayBlankHideSeconds=blankHide.SelectedValue is int selectedBlank?OverlayBlankHidePolicy.NormalizeSeconds(selectedBlank):10;
             settings.GlobalOffsetMs=off;
             AppMotion.Configure(settings.ReduceMotion);coordinator.SettingsChanged();coordinator.SaveSettings();Close();
         });
         save.SetResourceReference(StyleProperty,"PrimaryButton");tabs.Items.Add(Tab(UiText.T("常规"),general));
-        PersonalLibrary=new(coordinator.DataRoot);tabs.Items.Add(Tab(UiText.T("个人资料"),PersonalLibrary));Closed+=(_,_)=>PersonalLibrary.Cancel();
+        PersonalLibrary=new(coordinator);tabs.Items.Add(Tab(UiText.T("个人资料"),PersonalLibrary));Closed+=(_,_)=>PersonalLibrary.Cancel();
         Library=new(coordinator);ChineseTranslations=Library.Display;tabs.Items.Add(new TabItem{Header=UiText.T("资料库与歌词"),Content=Library});Closed+=(_,_)=>Library.Dispose();
         tabs.Items.Add(Tab(UiText.T("快捷键"),new HotkeySettingsPanel(coordinator,()=>Owner as MainWindow)));
         var done=new Button{Content=UiText.T("完成"),MinWidth=88,HorizontalAlignment=HorizontalAlignment.Right,Margin=new(0,20,0,0),IsCancel=true};

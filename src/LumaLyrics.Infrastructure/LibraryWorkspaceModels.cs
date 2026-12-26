@@ -15,6 +15,8 @@ public enum LibraryCoverState { Missing,Ready,HighResolution,Unreadable }
 public sealed record LibraryStatusInput(LyricsDocument? Document,bool ConfirmedOriginal,bool ManualOriginal,ChineseTranslation? Translation,bool ManualTranslation,bool HasOlderTranslation,string? Revision,LibraryCoverState Cover);
 public sealed record LibrarySongStatus(LibraryOriginalState Original,LibraryChineseState Chinese,int RequiredGroups,int TranslatedGroups,bool ManualChinese,bool AiDraft,LibraryCoverState Cover,string? SourceHash,string? Revision,string? Reason)
 {
+    public DateTimeOffset? RetryUtc {get;init;}
+    public bool IsCoolingDown=>RetryUtc is {} retry && retry>DateTimeOffset.UtcNow;
     public string CoverLabel=>"封面："+(Cover==LibraryCoverState.HighResolution?"高清":Cover==LibraryCoverState.Ready?"可用":Cover==LibraryCoverState.Unreadable?"不可读":"缺失");
     public bool HasOnlyStaticLyrics=>Original is LibraryOriginalState.Static or LibraryOriginalState.ManualPlain;
     public string OriginalLabel=>Original switch{LibraryOriginalState.Ready=>"动态原词",LibraryOriginalState.Instrumental=>"纯音乐",LibraryOriginalState.ManualPlain=>"手动静态原词",LibraryOriginalState.Static=>"静态歌词",LibraryOriginalState.Unconfirmed=>"原词待确认",_=>"缺原词"};

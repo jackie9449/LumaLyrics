@@ -9,6 +9,7 @@ namespace LumaLyrics.App;
 
 internal sealed class PersonalLibraryPanel : StackPanel
 {
+    readonly PlaybackCoordinator coordinator;
     readonly string dataRoot;
     readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new(0,14,0,0)};
     readonly ProgressBar progress=new(){Height=3,IsIndeterminate=true,Visibility=Visibility.Collapsed,Margin=new(0,14,0,0)};
@@ -20,9 +21,10 @@ internal sealed class PersonalLibraryPanel : StackPanel
     static string Documents=>Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
     static string Timestamp=>DateTime.Now.ToString("yyyyMMdd-HHmmss");
     static TextBlock Copy(string text,double size=12)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,FontSize=size,Margin=new(0,0,0,8)};
-    public PersonalLibraryPanel(string dataRoot)
+    public PersonalLibraryPanel(PlaybackCoordinator coordinator)
     {
-        this.dataRoot=dataRoot;
+        this.coordinator=coordinator;
+        dataRoot=coordinator.DataRoot;
         var title=new TextBlock{Text=UiText.T("个人资料"),FontSize=18,Margin=new(0,0,0,10)};ThemeManager.BindDisplay(title);Children.Add(title);
         var hint=Copy(UiText.T("歌词、中文译文、封面与校准记录独立保存。更新软件会继续使用这些资料；分发时只分享软件安装包。"));ThemeManager.Bind(hint,TextBlock.ForegroundProperty,"MutedBrush");Children.Add(hint);
         var location=new StackPanel();location.Children.Add(Copy(UiText.T("当前个人数据目录"),11));
@@ -67,16 +69,19 @@ internal sealed class PersonalLibraryPanel : StackPanel
         var choose=new OpenFolderDialog{Title=UiText.T("选择恢复资料的保存位置（会新建子目录）"),FolderName=Documents};
         if(choose.ShowDialog(Window.GetWindow(this))==true)await RestoreFromAsync(source,Path.Combine(choose.FolderName,UiText.T("浮光歌词数据-")+Timestamp));
     }
-    internal Task<PersonalLibraryManifest?> ExportToAsync(string destination,bool zip=false)=>RunAsync((token,report)=>zip?PersonalLibraryArchive.ExportZip(dataRoot,destination,token,report):PersonalLibraryArchive.Export(dataRoot,destination,token,report),destination,UiText.T("已导出个人资料"));
+    internal Task<PersonalLibraryManifest?> ExportToAsync(string destination,bool zip=false)=>RunAsync((token,report)=>zip?PersonalLibraryArchive.ExportZip(dataRoot,destination,token,report):PersonalLibraryArchive.Export(dataRoot,destination,token,report),destination,UiText.T("已导出个人资料"),backup:true);
     internal Task<PersonalLibraryManifest?> RestoreFromAsync(string source,string destination)=>RunAsync((token,report)=>PersonalLibraryArchive.Restore(source,destination,token,report),destination,UiText.T("已恢复到新目录。可选择下次启动使用该目录"));
-    async Task<PersonalLibraryManifest?> RunAsync(Func<CancellationToken,IProgress<string>,PersonalLibraryManifest> operation,string path,string complete)
+    async Task<PersonalLibraryManifest?> RunAsync(Func<CancellationToken,IProgress<string>,PersonalLibraryManifest> operation,string path,string complete,bool backup=false)
     {
         if(IsBusy)return null;
         cancellation=new();var token=cancellation.Token;foreach(var action in actions)action.IsEnabled=false;progress.Visibility=cancel.Visibility=Visibility.Visible;
         var report=new Progress<string>(message=>status.Text=UiText.Status(message));
         try
         {
-            var result=await Task.Run(()=>operation(token,report),token);var count=result.Summary;
+            var result=backup
+                ? await coordinator.RunWithBackupLockAsync(ct=>Task.FromResult(operation(ct,report)),token)
+                : await Task.Run(()=>operation(token,report),token);
+            var count=result.Summary;
             status.Text=UiText.F($"{complete}。\n{path}\n{count.Tracks} 首曲目 · {count.LyricFiles} 个歌词文件 · {result.Files.Count(f=>f.Kind=="translation")} 个中文译文 · {count.CoverTracks} 首有封面 · {count.HighResolutionCoverTracks} 首高清");
             if(result.Warnings.Count>0)status.Text+=UiText.F($"\n有 {result.Warnings.Count} 项待补齐，详见个人资料清单。");
             return result;

@@ -16,6 +16,44 @@ public partial class MainWindow
         Directory.CreateDirectory(directory);
         void CaptureMain(string file)=>VisualVerification.Save((FrameworkElement)Content,Path.Combine(directory,file),true);
         var checks=new Dictionary<string,object?>();
+        if(Environment.GetCommandLineArgs().Contains("--verify-overlay-suite"))
+        {
+            await VerifyOverlayCornersAsync(directory,checks);
+            await VerifyGlassVisualsAsync(directory,checks);
+            await VerifyOverlayMotionAsync(checks);
+            await VerifyOverlayIsolationAsync(directory,checks);
+            await VerifyOverlayAdjustmentsAsync(directory,checks);
+            await VerifyOverlayTransportAsync(directory,checks);
+            await VerifyOverlayBackdropAsync(directory,checks);
+            await VerifyOverlayEnhancementsAsync(directory,checks);
+            await VerifyOverlayRefractionAsync(directory,checks);
+            File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-overlay-refraction"))
+        {
+            await VerifyOverlayRefractionAsync(directory,checks);
+            File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-overlay-enhancements"))
+        {
+            await VerifyOverlayEnhancementsAsync(directory,checks);
+            File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-overlay-backdrop"))
+        {
+            await VerifyOverlayBackdropAsync(directory,checks);
+            File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-album-sources"))
+        {
+            await VerifyAlbumSourcesAsync(directory,checks);
+            File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+            return;
+        }
         if(Environment.GetCommandLineArgs().Contains("--verify-lyric-timing"))
         {
             await VerifyLyricTimingAsync(directory,checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
@@ -23,6 +61,26 @@ public partial class MainWindow
         if(Environment.GetCommandLineArgs().Contains("--verify-library-manual-lyrics"))
         {
             await VerifyLibraryManualLyricsAsync(directory,checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-overlay-monitors"))
+        {
+            await VerifyOverlayMonitorsAsync(directory,checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-shared-queue"))
+        {
+            await VerifySharedQueueAsync(checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-batch9-players"))
+        {
+            await VerifyBatch9PlayersAsync(directory,checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-batch8"))
+        {
+            await VerifyBatch8Async(directory,checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--verify-batch7"))
+        {
+            await VerifyBatch7Async(directory,checks);File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));return;
         }
         if(Environment.GetCommandLineArgs().Contains("--verify-batch-lyrics"))
         {
@@ -312,10 +370,21 @@ public partial class MainWindow
         Width=1220;Height=820;SelectUiTheme(originalTheme);originalOverlay.Apply(settings);coordinator.SaveSettings();
         var overlayChecks=await VisualVerification.RunAsync(this,directory);
         checks["overlayRegression"]=overlayChecks;
-        await VerifyOverlayCornersAsync(directory,checks);
+        // Keep native capture failures visible without losing unrelated verification results.
+        var captureErrors=new List<Exception>();
+        async Task CaptureSuite(string key,Func<Task> verify)
+        {
+            try{await verify();}
+            catch(System.ComponentModel.Win32Exception e) when(e.NativeErrorCode==6 && e.TargetSite?.Name=="CopyFromScreen")
+            {
+                checks[key+".screenCapture"]=false;
+                captureErrors.Add(e);
+            }
+        }
+        await CaptureSuite("overlayCorners",()=>VerifyOverlayCornersAsync(directory,checks));
         await VerifyThemeProfilesAsync(directory,checks);
         await VerifyAppearanceInteractionsAsync(directory,checks);
-        await VerifyGlassVisualsAsync(directory,checks);
+        await CaptureSuite("glassVisuals",()=>VerifyGlassVisualsAsync(directory,checks));
         await VerifyOverlayMotionAsync(checks);
         await VerifyOverlayIsolationAsync(directory,checks);
         await VerifyMusicLibraryAsync(directory,checks);
@@ -331,6 +400,7 @@ public partial class MainWindow
         await VerifyTrayIconAsync(directory,checks);
         await VerifyOriginalLyricsAsync(directory,checks);await VerifyNativeSurfaceAsync(checks);await VerifyThemeCollectionAsync(directory,checks);await VerifyOverlayTransportAsync(directory,checks);
         File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+        if(captureErrors.Count>0)throw new AggregateException(captureErrors);
     }
     static IEnumerable<T> Descendants<T>(DependencyObject parent) where T:DependencyObject
     {

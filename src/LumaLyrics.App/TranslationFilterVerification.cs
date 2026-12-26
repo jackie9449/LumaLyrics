@@ -8,7 +8,7 @@ public partial class MainWindow
 {
     async Task VerifyExistingChineseFilterAsync(SettingsWindow window,Track[] tracks,string raw,string directory,Dictionary<string,object?> checks)
     {
-        window.SelectLibrarySongs();var panel=window.Library.Songs;var filter=Descendants<ComboBox>(panel).Single();
+        window.SelectLibrarySongs();var panel=window.Library.Songs;var filter=panel.QuickFilter;
         checks["workspace.existingChinese.optionExists"]=filter.Items.Cast<string>().Contains("有中文译文");
         var more=Descendants<Button>(panel).Single(b=>b.Content?.ToString()=="更多操作…");
         var regenerate=more.ContextMenu!.Items.OfType<MenuItem>().FirstOrDefault(i=>i.Header?.ToString()=="重新生成翻译任务…");

@@ -1,0 +1,10 @@
+{
+  "悬浮歌词显示器": "Floating lyrics display",
+  "移动到所选显示器": "Move to selected display",
+  "恢复所选显示器默认位置": "Reset position on selected display",
+  "各显示器分别记忆位置。拔出首选显示器后暂时回退，重新接入时恢复。此处操作立即保存。": "Each display remembers its position. If the preferred display disconnects, another display is used until it reconnects. Changes here are saved immediately.",
+  "主显示器": "Primary display",
+  "首选显示器未连接，暂用可用显示器。": "Preferred display disconnected; temporarily using an available display.",
+  "当前显示器：{0}": "Current display: {0}",
+  "悬浮歌词尚未显示。": "Floating lyrics are not displayed yet."
+}

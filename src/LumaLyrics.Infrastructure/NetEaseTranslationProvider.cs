@@ -65,8 +65,11 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         public readonly Dictionary<(string Artist,string Album),(IReadOnlyList<CatalogSong> Songs,DateTimeOffset Expires)> AlbumDirectory=new();
         public readonly Dictionary<long,(IReadOnlyList<NetEaseArtistCredit> Credits,DateTimeOffset Expires)> AlbumArtistCredits=new();
         public readonly Dictionary<AppleLocalizedRelease,CachedRelease> CheckedReleases=new();
+        public readonly Dictionary<long,ParsedAlbumDetail> CheckedAlbumDetails=new();
+        public readonly Dictionary<(long AppleAlbumId,long AppleSongId),CachedTrackAlias> CheckedTrackAliases=new();
     }
     SessionCache sessionCache=new();
+    readonly AsyncLookupFlight<(Track Track, bool PreferTranslation, bool SeekPair, SessionCache Cache),RecordingLookup> recordingFlights=new();
     readonly AppLog? log;
     readonly SemaphoreSlim albumGate=new(1,1);
     readonly HttpClient client;readonly SemaphoreSlim gate=new(1,1);readonly TimeSpan interval;DateTimeOffset next;
@@ -83,7 +86,16 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
     }
     async Task<JsonDocument> GetAsync(string uri,CancellationToken token)
     {
-        await gate.WaitAsync(token);
+        string operation=uri.StartsWith("api/song/lyric?",StringComparison.Ordinal)?"lyric":
+            uri.StartsWith("api/search/",StringComparison.Ordinal)?"catalog-search":
+            uri.StartsWith("api/v1/album/",StringComparison.Ordinal)?"album-v1":
+            uri.StartsWith("api/album/",StringComparison.Ordinal)?"album":"other";
+        try { await gate.WaitAsync(token); }
+        catch(OperationCanceledException)
+        {
+            log?.Debug("NetEase",$"operation={operation} requestOutcome=cancelled-while-queued");
+            throw;
+        }
         try
         {
             token.ThrowIfCancellationRequested();
@@ -101,7 +113,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             }
             if(!response.IsSuccessStatusCode)
             {
-                log?.Warn("NetEase",$"Request returned HTTP {(int)response.StatusCode}.");
+                log?.Warn("NetEase",$"operation={operation} requestOutcome=http-failure status={(int)response.StatusCode}");
                 throw new LyricsProviderException($"中文译文来源暂不可用（{(int)response.StatusCode}）。",(int)response.StatusCode);
             }
             if(response.Content.Headers.ContentLength>2*1024*1024)throw new LyricsProviderException("译文响应超过 2 MB。");
@@ -114,24 +126,34 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         }
         catch(OperationCanceledException) when(!token.IsCancellationRequested)
         {
-            log?.Warn("NetEase","Request timed out.");
+            log?.Warn("NetEase",$"operation={operation} requestOutcome=timeout");
             throw new LyricsProviderException("中文译文查询超时，稍后重试。");
         }
         catch(HttpRequestException)
         {
-            log?.Warn("NetEase","Network request failed.");
+            log?.Warn("NetEase",$"operation={operation} requestOutcome=network-failure");
             throw new LyricsProviderException("无法连接中文译文来源，稍后重试。");
         }
         catch(IOException)
         {
-            log?.Warn("NetEase","Failed to read the network response.");
+            log?.Warn("NetEase",$"operation={operation} requestOutcome=response-read-failure");
+            throw;
+        }
+        catch(OperationCanceledException)
+        {
+            log?.Debug("NetEase",$"operation={operation} requestOutcome=cancelled");
+            throw;
+        }
+        catch(JsonException)
+        {
+            log?.Warn("NetEase",$"operation={operation} requestOutcome=malformed-json");
             throw;
         }
         finally{gate.Release();}
     }
 
     async Task<JsonDocument> GetAlbumDetailAsync(long albumId,CancellationToken token,Action<JsonElement>? readIncompleteAlbum=null,
-        bool requireTrackPositions=false)
+        bool requireTrackPositions=false,Action? onV1=null)
     {
         try
         {
@@ -152,6 +174,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         {
             log?.Warn("NetEase","Album detail returned code -462, falling back to api/v1/album/{id}.");
         }
+        onV1?.Invoke();
         return await GetAsync($"api/v1/album/{albumId}",token);
     }
 
@@ -159,7 +182,14 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         =>RecordingMatches(local,new LyricsCandidate(0,candidate,null,null,false));
 
     internal static bool RecordingMatches(Track local,TranslationCandidate candidate)
-        =>RecordingMatches(local,candidate.CatalogCandidate,candidate.ArtistAliasEvidence,candidate.CatalogAlbumId);
+    {
+        if(candidate.SameAudioEvidence?.Reference?.TrackAlias is not null)return false;
+        var recording=candidate.CatalogCandidate;
+        if(candidate.ReleaseEvidence?.TrackAlias is not null)
+            return candidate.SameAudioEvidence is null && candidate.ArtistAliasEvidence is null
+                && recording.CatalogMatch?.Confirms(local,recording)==true;
+        return RecordingMatches(local,recording,candidate.ArtistAliasEvidence,candidate.CatalogAlbumId);
+    }
 
     internal static bool RecordingMatches(Track local,LyricsCandidate candidate,NetEaseArtistAliasEvidence? alias=null,long? albumId=null)
     {
@@ -179,62 +209,101 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         NetEaseSameAudioEvidence? sameAudio=null)
     {
         var candidate=new LyricsCandidate(id,track,null,null,false){ProviderName="NetEase"};
+        if(evidence?.TrackAlias is not null && sameAudio is not null || sameAudio?.Reference?.TrackAlias is not null)return candidate;
         var match=sameAudio is null?evidence?.Confirm(candidate,albumId):sameAudio.Confirm(candidate,albumId);
         return match is null?candidate:candidate with{CatalogMatch=match};
     }
     public async Task<IReadOnlyList<TranslationCandidate>> LookupAsync(Track input,CancellationToken token)
     {
         var lookup=await LookupRecordingsAsync(input,token);
+        if (EnablePersonalLabelLookup && !lookup.Candidates.Any(c => c.Instrumental || AutomaticLyricsMatcher.Assess(c.Recording).Accepted)
+            && await FindPersonalLabelAsync(TrackMetadata.FromAppleSession(input), token) is { } related)
+            return [related, .. lookup.Candidates];
         if(lookup.CatalogUnavailable && lookup.Candidates.Count==0)throw new LyricsProviderException("发行目录暂不可用，稍后重试。");
         return lookup.Candidates;
     }
 
-    internal async Task<RecordingLookup> LookupRecordingsAsync(Track input,CancellationToken token,bool preferTranslation=true)
+    internal Task<RecordingLookup> LookupRecordingsAsync(Track input,CancellationToken token,bool preferTranslation=true,bool seekPair=false)
+    {
+        var cache=Volatile.Read(ref sessionCache);
+        return recordingFlights.RunAsync((input,preferTranslation,seekPair,cache),
+            ct=>LookupRecordingsCoreAsync(input,ct,preferTranslation,seekPair,cache),token);
+    }
+
+    private async Task<RecordingLookup> LookupRecordingsCoreAsync(Track input,CancellationToken token,bool preferTranslation,bool seekPair,SessionCache cache)
     {
         var track=TrackMetadata.FromAppleSession(input);
         token.ThrowIfCancellationRequested();
         if(track.DurationMs is not >0 || string.IsNullOrWhiteSpace(track.Title) || string.IsNullOrWhiteSpace(track.Artist))
             return new([],LyricsCatalogStatus.None);
-        var cache=Volatile.Read(ref sessionCache);
         bool hasAlbum=!string.IsNullOrWhiteSpace(track.Album);
         var albumKey=hasAlbum?AppleReleaseCatalog.AlbumKey(track.Artist,track.Album):default;
         string route="NetEase album-directory";
+        // A catalog hit is evidence of a recording, not necessarily usable lyrics.
+        // Keep the strongest negative result while exhausting the bounded routes.
+        var payloads=new Dictionary<long,LyricPayload>();
+        RecordingLookup? pending=null;
+        bool Complete(RecordingLookup? hit)
+        {
+            if(hit is null)return false;
+            if(hit.Candidates.Any(c=>c.Instrumental ||
+                AutomaticLyricsMatcher.Select(track,[c.CompatibleRecording(track,c.Recording)]) is not null &&
+                (!seekPair || TranslationAlignment.ContainsHan(c.Translated) || IsChineseOriginal(c.Original))))return true;
+            pending=MergePending(hit);
+            return false;
+        }
+        RecordingLookup MergePending(RecordingLookup hit)
+        {
+            if(pending is null)return hit;
+            return new(pending.Candidates.Concat(hit.Candidates).DistinctBy(c=>c.Id).ToArray(),
+                pending.CatalogStatus==LyricsCatalogStatus.MatchedWithoutLyrics?pending.CatalogStatus:hit.CatalogStatus,
+                pending.CatalogUnavailable||hit.CatalogUnavailable,hit.VerifiedRelease??pending.VerifiedRelease);
+        }
         long started=Environment.TickCount64;
         try
         {
             if(hasAlbum && await ReadAlbumDirectoryAsync(cache,albumKey,track,token) is {} directory)
             {
                 var hit=await CheckCatalogAsync(directory,rememberHint:false);
-                if(hit is not null)return hit;
+                if(Complete(hit))return hit!;
                 var aliases=VerifiedAliasSongs(track,directory);
-                if(aliases.Count>0)return await ReadAliasLyricsAsync(aliases);
+                if(aliases.Count>0)
+                {
+                    var aliasHit=await ReadAliasLyricsAsync(aliases);
+                    if(Complete(aliasHit))return aliasHit;
+                }
             }
             route="NetEase keyword";
             started=Environment.TickCount64;
             var catalog=await SearchSongsAsync(track.Title+" "+track.Artist,token);
             var keywordHit=await CheckCatalogAsync(catalog,rememberHint:hasAlbum);
-            if(keywordHit is not null)return keywordHit;
+            if(Complete(keywordHit))return keywordHit!;
             if(ManualLyricsSearch.KanaQuery(track) is {} kana)
             {
                 route="NetEase kana";
                 started=Environment.TickCount64;
                 var kanaCatalog=await SearchSongsAsync(kana.Text,token);
                 var kanaHit=await CheckCatalogAsync(kanaCatalog,rememberHint:hasAlbum);
-                if(kanaHit is not null)return kanaHit;
+                if(Complete(kanaHit))return kanaHit!;
                 catalog=catalog.Concat(kanaCatalog).ToArray();
             }
             route="NetEase artist-alias";
             started=Environment.TickCount64;
             var aliasMatches=await FindArtistAliasesAsync(cache,albumKey,track,catalog,token);
-            if(aliasMatches.Count>0)return await ReadAliasLyricsAsync(aliasMatches);
+            if(aliasMatches.Count>0)
+            {
+                var aliasHit=await ReadAliasLyricsAsync(aliasMatches);
+                if(Complete(aliasHit))return aliasHit;
+            }
             if(log?.VerboseEnabled==true)
                 LyricsLookupDiagnosis.Trace(log,"NetEase",route,started,track,[],null);
             route="NetEase localized-release";
             started=Environment.TickCount64;
             var release=await FindLocalizedSongAsync(track,catalog,token);
-            if(await ReadVerifiedReleaseLyricsAsync(release) is {} localizedLyrics)return localizedLyrics;
+            if(await ReadVerifiedReleaseLyricsAsync(release) is {} localizedLyrics)
+                return Complete(localizedLyrics)?localizedLyrics:pending!;
             var status=catalog.Count>0 || release.VerifiedRelease is not null?LyricsCatalogStatus.Unconfirmed:LyricsCatalogStatus.None;
-            return new([],status,release.Unavailable,release.VerifiedRelease);
+            return MergePending(new([],status,release.Unavailable,release.VerifiedRelease));
         }
         catch(Exception error)
         {
@@ -250,7 +319,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             if(matches.Length>0)
             {
                 if(rememberHint)await RememberAlbumHintAsync(cache,albumKey,track,matches,token);
-                result=await ReadLyricsAsync(track,matches,token,preferTranslation);
+                result=await ReadLyricsAsync(track,matches,token,preferTranslation,route,payloads);
             }
             if (log?.VerboseEnabled == true)
             {
@@ -265,7 +334,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         async Task<RecordingLookup> ReadAliasLyricsAsync(IReadOnlyList<CatalogSong> matches)
         {
             route="NetEase artist-alias";
-            var result=await ReadLyricsAsync(track,matches,token,preferTranslation);
+            var result=await ReadLyricsAsync(track,matches,token,preferTranslation,route,payloads);
             if(log?.VerboseEnabled==true)
             {
                 var returned=result.Candidates.Select(c=>c.CompatibleRecording(track,c.Recording)).ToArray();
@@ -282,7 +351,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             var localizedLyrics=await ReadVerifiedReleaseLyricsAsync(release);
             return localizedLyrics is {Candidates.Count:>0}?localizedLyrics:result with
             {
-                VerifiedRelease=release.VerifiedRelease,
+                VerifiedRelease=release.VerifiedRelease??result.VerifiedRelease,
                 CatalogUnavailable=result.CatalogUnavailable || release.Unavailable || localizedLyrics?.CatalogUnavailable==true
             };
         }
@@ -293,7 +362,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             long lookupStarted=Environment.TickCount64;
             try
             {
-                var lyrics=await ReadLyricsAsync(track,[song],token,preferTranslation);
+                var lyrics=await ReadLyricsAsync(track,[song],token,preferTranslation,"NetEase localized-release",payloads);
                 return lyrics with{VerifiedRelease=release.VerifiedRelease};
             }
             catch(Exception error) when(error is LyricsProviderException or HttpRequestException or JsonException or IOException)
@@ -388,21 +457,29 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             .ThenBy(song=>MatchRules.Score(track,song.Candidate).UsesJapaneseReading)
             .ThenBy(song=>Math.Abs(song.Candidate.Track.DurationMs!.Value-track.DurationMs!.Value));
 
-    async Task<RecordingLookup> ReadLyricsAsync(Track track,IReadOnlyList<CatalogSong> matches,CancellationToken token,bool preferTranslation=true)
+    async Task<RecordingLookup> ReadLyricsAsync(Track track,IReadOnlyList<CatalogSong> matches,CancellationToken token,bool preferTranslation=true,string route="NetEase catalog",
+        Dictionary<long,LyricPayload>? payloads=null)
     {
         var found=new List<TranslationCandidate>();
         bool hasTimed=false;
-        foreach(var song in RankSongs(track,matches).DistinctBy(song=>song.Candidate.Id).Take(3))
+        foreach(var song in RankSongs(track,matches).DistinctBy(song=>song.Candidate.Id).Take(preferTranslation?5:3))
         {
-            if(await FetchLyricsAsync(song,token) is not {} lyrics)continue;
+            if(await FetchLyricsAsync(song,token,payloads) is not {} lyrics)continue;
             found.Add(lyrics);
             var originalCandidate=lyrics.CompatibleRecording(track,lyrics.Recording);
-            if(AutomaticLyricsMatcher.Select(track,[originalCandidate]) is not {Candidate.Instrumental:false})continue;
+            var selection=AutomaticLyricsMatcher.Select(track,[originalCandidate]);
+            if(log?.VerboseEnabled==true)
+            {
+                var decision=AutomaticLyricsMatcher.Decide(track,originalCandidate);
+                log.Debug("NetEase",FormattableString.Invariant($"route={route} songId={song.Candidate.Id} event=original-assessment accepted={decision.Accepted} timed={decision.Assessment?.Synced} matchScore={decision.MatchScore:0.000} quality={decision.Assessment?.Quality:0.000} reason={decision.Reason}"));
+            }
+            if(selection is not {Candidate.Instrumental:false})continue;
             hasTimed=true;
-            if(!preferTranslation || !string.IsNullOrWhiteSpace(lyrics.Translated) || IsChineseOriginal(lyrics.Original))break;
+            if(!preferTranslation || TranslationAlignment.ContainsHan(lyrics.Translated) || IsChineseOriginal(lyrics.Original))break;
         }
         bool incomplete=false;
-        if(!hasTimed && found.All(candidate=>!candidate.Instrumental) && matches is [{ReleaseEvidence:{ } reference}])
+        if(!hasTimed && found.All(candidate=>!candidate.Instrumental) && matches is [{ReleaseEvidence:{ } reference}]
+            && reference.TrackAlias is null)
         {
             long started=Environment.TickCount64;
             try
@@ -416,6 +493,14 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
                 incomplete=true;
             }
         }
+        if(log?.VerboseEnabled==true)
+        {
+            var recordings=found.Select(c=>c.CompatibleRecording(track,c.Recording)).ToArray();
+            var timed=AutomaticLyricsMatcher.Select(track,recordings);
+            var selected=timed?.Candidate??AutomaticLyricsMatcher.SelectStatic(track,recordings);
+            string mode=selected is null?"none":selected.Instrumental?"instrumental":timed is null?"static":"timed";
+            log.Debug("NetEase",$"route={route} event=recording-selection matched={matches.Count} returned={found.Count} selectedId={selected?.Id} selectionMode={mode} incomplete={incomplete}");
+        }
         return new(found,found.Count==0?LyricsCatalogStatus.MatchedWithoutLyrics:LyricsCatalogStatus.None,incomplete);
     }
 
@@ -425,21 +510,42 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
         return TranslationAlignment.IsChinese(string.Join("\n",doc.Groups.Where(g=>TranslationAlignment.IsLyricText(g.Text)).Select(g=>g.Text)));
     }
 
-    async Task<TranslationCandidate?> FetchLyricsAsync(CatalogSong song,CancellationToken token)
+    private sealed record LyricPayload(string Original,string Translated,bool NoLyric,bool Uncollected);
+    readonly AsyncLookupFlight<(long Id,SessionCache Cache),LyricPayload> lyricFlights=new();
+    async Task<LyricPayload> ReadLyricPayloadAsync(long id,CancellationToken token)
+    {
+        using var json=await GetAsync($"api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1",token);
+        var root=json.RootElement;
+        return new(Nested(root,"lrc"),Nested(root,"tlyric"),root.TryGetProperty("nolyric",out var nl) && nl.ValueKind==JsonValueKind.True,
+            root.TryGetProperty("uncollected",out var uc) && uc.ValueKind==JsonValueKind.True);
+    }
+    async Task<TranslationCandidate?> FetchLyricsAsync(CatalogSong song,CancellationToken token,Dictionary<long,LyricPayload>? payloads=null)
     {
         var item=song.Candidate;
         try
         {
-            using var json=await GetAsync($"api/song/lyric?id={item.Id}&lv=-1&kv=-1&tv=-1",token);
-            string original=Nested(json.RootElement,"lrc");
-            bool noLyric=json.RootElement.TryGetProperty("nolyric",out var nl) && nl.ValueKind==JsonValueKind.True;
-            bool uncollected=json.RootElement.TryGetProperty("uncollected",out var uc) && uc.ValueKind==JsonValueKind.True;
-            bool missingOriginal=string.IsNullOrWhiteSpace(original) || NetEaseRecording.IsCreditsOnlyPlaceholder(original);
+            // Only share the provider payload. Attach each caller's own album, alias and recording evidence below.
+            token.ThrowIfCancellationRequested();
+            if(payloads==null || !payloads.TryGetValue(item.Id,out var raw))
+            {
+                raw=await lyricFlights.RunAsync((item.Id,Volatile.Read(ref sessionCache)),ct=>ReadLyricPayloadAsync(item.Id,ct),token);
+                payloads?.Add(item.Id,raw);
+            }
+            string original=raw.Original;
+            bool noLyric=raw.NoLyric;
+            bool uncollected=raw.Uncollected;
+            bool emptyOriginal=string.IsNullOrWhiteSpace(original);
+            bool creditsOnly=!emptyOriginal && NetEaseRecording.IsCreditsOnlyPlaceholder(original);
+            bool missingOriginal=emptyOriginal || creditsOnly;
             bool textInstrumental=!string.IsNullOrWhiteSpace(original) && NetEaseRecording.IsExplicitInstrumental(original);
             bool flagInstrumental=noLyric && !uncollected && (missingOriginal || textInstrumental);
             bool instrumental=textInstrumental || flagInstrumental;
+            var translated=raw.Translated;
+            string outcome=instrumental?(textInstrumental?"instrumental-text":"instrumental-flag"):
+                missingOriginal?(uncollected?"uncollected":creditsOnly?"credits-only":"empty-original"):"original-returned";
+            log?.Debug("NetEase",$"event=lyric-response songId={item.Id} albumId={song.AlbumId} disc={song.Disc} position={song.Number} outcome={outcome} noLyricFlag={noLyric} uncollectedFlag={uncollected} creditsOnly={creditsOnly} translationPresent={!string.IsNullOrWhiteSpace(translated)} localizedProof={song.ReleaseEvidence is not null} artistAliasProof={song.ArtistAliasEvidence is not null}");
             if (!instrumental && missingOriginal) return null;
-            return new(item.Id,item.Track,instrumental?"":original,Nested(json.RootElement,"tlyric"),$"https://music.163.com/#/song?id={item.Id}")
+            return new(item.Id,item.Track,instrumental?"":original,translated,$"https://music.163.com/#/song?id={item.Id}")
             {
                 Instrumental=instrumental,
                 Uncollected=uncollected,
@@ -449,7 +555,17 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
                 ArtistAliasEvidence=song.ArtistAliasEvidence
             };
         }
-        catch(LyricsProviderException ex) when(ex.StatusCode==404){return null;}
+        catch(LyricsProviderException ex) when(ex.StatusCode==404)
+        {
+            log?.Debug("NetEase",$"event=lyric-response songId={item.Id} outcome=not-found status=404");
+            return null;
+        }
+        catch(Exception ex)
+        {
+            // Only fixed event labels, public IDs and exception types; never log URI or provider body.
+            log?.Debug("NetEase",$"event=lyric-response songId={item.Id} outcome={(ex is OperationCanceledException?"cancelled":"failed")} error={ex.GetType().Name} status={(ex as LyricsProviderException)?.StatusCode}");
+            throw;
+        }
     }
 
     async Task<IReadOnlyList<CatalogSong>> SearchSongsAsync(string query,CancellationToken token)
@@ -474,7 +590,8 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             if(!song.TryGetProperty("album",out var album) || album.ValueKind!=JsonValueKind.Object)
                 song.TryGetProperty("al",out album);
             double? duration=ReadDuration(song,"duration")??ReadDuration(song,"dt");
-            int position=Integer(song,"position");
+            int trackNumber=Integer(song,"no");
+            if(trackNumber<=0)trackNumber=Integer(song,"position");
             int disc=Integer(song,"disc");
             int cd=Integer(song,"cd");
             int discNumber=disc>0 && cd>0 && disc!=cd?0:Math.Max(disc,cd);
@@ -482,7 +599,7 @@ public sealed partial class NetEaseTranslationProvider : ITranslationProvider,IM
             string albumName=Text(album,"name");
             if(albumName.Length==0)albumName=Text(parentAlbum,"name");
             var candidate=new LyricsCandidate(id,new(title,artist,albumName,duration),null,null,false){ProviderName="NetEase"};
-            candidates.Add(new(candidate,albumId,discNumber,position>0?position:Integer(song,"no"))
+            candidates.Add(new(candidate,albumId,discNumber,trackNumber)
                 {Credits=credits});
         }
         return candidates;

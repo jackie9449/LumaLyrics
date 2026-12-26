@@ -101,6 +101,235 @@ public sealed class ChineseStorefrontReleaseTests
         Assert.DoesNotContain(fixture.ApplePaths, p => p.Contains("country=tw") || p.Contains("country=hk"));
     }
 
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("album", false)]
+    [InlineData("artist", false)]
+    [InlineData("id", false)]
+    [InlineData("disc", false)]
+    [InlineData("number", false)]
+    [InlineData("Live", false)]
+    [InlineData("Chinese Ver.", false)]
+    [InlineData("TV Size", false)]
+    [InlineData("same", false)]
+    [InlineData("collision", false)]
+    public void TrackAliasRequiresOneUnambiguousRecording(string variant, bool accepted)
+    {
+        var display = new AppleCatalogSong(SongId, AlbumId, 1, 1, Us[0]);
+        var alias = display with { Track = Tw[0] with { Title = "國語歌" } };
+        alias = variant switch
+        {
+            "id" => alias with { Id = SongId + 1 },
+            "disc" => alias with { Disc = 2 },
+            "number" => alias with { Number = 2 },
+            "Live" or "Chinese Ver." or "TV Size" => alias with { Track = alias.Track with { Title = $"國語歌 ({variant})" } },
+            "same" => display,
+            _ => alias
+        };
+        var other = alias with { Id = SongId + 1, Number = 2, Track = alias.Track with { Title = "国语歌" } };
+        var published = new AppleCatalogAlbum(AlbumId, 1, Album, Artist, 1, null, [display]);
+        var localized = new AppleCatalogAlbum(variant == "album" ? AlbumId + 1 : AlbumId,
+            variant == "artist" ? 2 : 1, LocalAlbum, LocalArtist, variant == "collision" ? 2 : 1, null,
+            variant == "collision" ? [alias, other] : [alias]);
+        var result = new AppleLocalizedRelease(published, localized).VerifiedTrackAlias(Us[0]);
+        Assert.Equal(accepted, result is not null);
+        if (accepted) Assert.Equal(alias, result!.Value.Alias);
+    }
+
+    [Theory]
+    [InlineData("sibling-version")]
+    [InlineData("sibling-position")]
+    public async Task UnrelatedTrackCannotGrantWholeAlbumEvidence(string mode)
+    {
+        var fixture = new RegionalFixture(mode);
+        using var catalog = new AppleReleaseCatalog(new Handler(fixture.Read));
+        var release = await catalog.FindAsync(RegionalFixture.Input, default);
+        Assert.NotNull(release);
+        Assert.False(release.WholeAlbumVerified);
+        Assert.NotNull(release.VerifiedTrackAlias(RegionalFixture.Input));
+        Assert.Null(release.FindDistinctRecording(RegionalFixture.Input));
+    }
+
+    [Theory]
+    [InlineData("same-first", "us,tw,hk")]
+    [InlineData("no-us", "us,tw,hk")]
+    [InlineData("header", "us,tw,hk,jp")]
+    public async Task HanArtistAndLatinTitlePreferAnAliasAndReuseSibling(string mode, string countries)
+    {
+        var fixture = new RegionalFixture(mode);
+        using var catalog = new AppleReleaseCatalog(new Handler(fixture.Read));
+        var release = await catalog.FindAsync(RegionalFixture.Input, default);
+        Assert.NotNull(release);
+        Assert.True(release.WholeAlbumVerified && release.ExhaustedStorefronts);
+        Assert.Equal(Tw[0], release.VerifiedTrackAlias(RegionalFixture.Input)!.Value.Alias.Track);
+        Assert.Equal(countries, string.Join(",", fixture.Lookups));
+        int before = fixture.Requests;
+        var sibling = Us[1] with { Artist = LocalArtist };
+        Assert.NotNull((await catalog.FindAsync(sibling, default))?.VerifiedTrackAlias(sibling));
+        Assert.Equal(before, fixture.Requests);
+    }
+
+    [Theory]
+    [InlineData("partial")]
+    [InlineData("malformed")]
+    public async Task InvalidAlbumCanRecoverWhileHeaderOnlyStoreRemainsCached(string mode)
+    {
+        var fixture = new RegionalFixture(mode);
+        using var catalog = new AppleReleaseCatalog(new Handler(fixture.Read));
+        Assert.Null(await catalog.FindAsync(RegionalFixture.Input, default));
+        fixture.Recovered = true;
+        var release = await catalog.FindAsync(RegionalFixture.Input, default);
+        Assert.NotNull(release?.VerifiedTrackAlias(RegionalFixture.Input));
+        Assert.Equal("us,tw,hk,jp,hk", string.Join(",", fixture.Lookups));
+    }
+
+    sealed class RegionalFixture(string mode)
+    {
+        public static readonly Track Input = Us[0] with { Artist = LocalArtist };
+        public List<string> Lookups { get; } = [];
+        public int Requests { get; private set; }
+        public bool Recovered { get; set; }
+
+        public object Read(Uri uri)
+        {
+            Requests++;
+            string country = uri.Query.Split("country=")[1].Split('&')[0];
+            bool lookup = uri.AbsolutePath == "/lookup";
+            if (lookup) Lookups.Add(country);
+            if (country == "us" && mode == "no-us") return new { results = Array.Empty<object>() };
+            bool baseline = country == "us" || country == "tw" && mode is "same-first" or "no-us";
+            var tracks = baseline ? Us.Select(t => t with { Artist = LocalArtist }).ToArray() : Tw;
+            object header = new { wrapperType = "collection", collectionId = AlbumId, artistId = 842001,
+                collectionName = tracks[0].Album, artistName = tracks[0].Artist, trackCount = 2, releaseDate = "2022-01-01" };
+            var songs = tracks.Select((t, i) => (object)new { kind = "song", collectionId = AlbumId,
+                trackId = SongId + i, trackName = !baseline && i == 1 && mode == "sibling-version" ? t.Title + " (Live)" : t.Title,
+                artistName = t.Artist, collectionName = t.Album, trackTimeMillis = (long)t.DurationMs!,
+                discNumber = !baseline && i == 1 && mode == "sibling-position" ? 2 : 1, trackNumber = i + 1 }).ToArray();
+            if (!lookup) return new { results = songs };
+            object[] rows = [header, .. songs];
+            if (mode == "header" && country is "tw" or "hk") rows = [header];
+            if (mode is "partial" or "malformed")
+            {
+                if (country == "tw") rows = [header];
+                if (country == "jp") rows = [];
+                if (country == "hk" && !Recovered)
+                    rows = mode == "partial" ? [header, songs[0]] : [new { kind = "song" }];
+            }
+            return new { results = rows };
+        }
+    }
+
+    [Theory]
+    [InlineData("extra", true)]
+    [InlineData("duplicate", false)]
+    [InlineData("live", false)]
+    [InlineData("chinese-ver", false)]
+    [InlineData("reissue-date", false)]
+    [InlineData("title-collision", false)]
+    [InlineData("500", true)]
+    [InlineData("501", false)]
+    public async Task OnlyUniqueStrictTrackAliasesSurvive(string variant, bool accepted)
+    {
+        var fixture = new AliasFixture(variant);
+        using var provider = fixture.Provider();
+        var input = RegionalFixture.Input;
+        var result = await provider.LookupRecordingsAsync(input, default);
+        Assert.NotNull(result.VerifiedRelease);
+        Assert.Equal(accepted, AutomaticLyricsMatcher.Select(input, result.Candidates.Select(c => c.OriginalCandidate).ToArray()) != null);
+        if (!accepted) return;
+        var first = Assert.Single(result.Candidates);
+        Assert.True(NetEaseTranslationProvider.RecordingMatches(input, first));
+        Assert.Equal(3, first.ReleaseEvidence!.TrackAlias!.SourceTrackCount);
+        int before = fixture.ApplePaths.Count;
+        var sibling = Us[1] with { Artist = LocalArtist };
+        var second = Assert.Single((await provider.LookupRecordingsAsync(sibling, default)).Candidates);
+        Assert.Equal(SourceSongId + 1, second.Id);
+        Assert.NotNull(second.ReleaseEvidence?.TrackAlias);
+        Assert.Equal(1, fixture.ReleaseReads);
+        Assert.Equal(before, fixture.ApplePaths.Count);
+    }
+
+    [Fact]
+    public async Task AliasProofRoundTripsAndRejectsTamperingAndMixedEvidence()
+    {
+        using var provider = new AliasFixture("extra").Provider();
+        var input = RegionalFixture.Input;
+        var candidate = Assert.Single((await provider.LookupRecordingsAsync(input, default)).Candidates);
+        var saved = JsonSerializer.Deserialize<NetEaseOriginal>(candidate.OriginalCandidate.RawJson!)!;
+        var evidence = saved.ReleaseEvidence!;
+        var alias = Assert.IsType<NetEaseTrackAliasEvidence>(evidence.TrackAlias);
+        Assert.Equal(candidate.ReleaseEvidence, evidence);
+        Check(candidate, true);
+        Check(candidate with { ReleaseEvidence = evidence with { TrackAlias = alias with { LocalizedSongId = 1 } } }, false);
+        Check(candidate with { ReleaseEvidence = evidence with { Published = evidence.Published with { Title = "Fixture (Live)" } } }, false);
+        Check(candidate with { ReleaseEvidence = evidence with { TrackCount = 2 } }, false);
+        Check(candidate with { ReleaseEvidence = evidence with { TrackAlias = alias with { SourceReleased = new(2023, 1, 1) } } }, false);
+        Check(candidate with { ArtistAliasEvidence = new(SourceAlbumId, candidate.Id, candidate.Track, []) }, false);
+        var file = new NetEaseAudioFile(candidate.Id, "", 0, 0, 0);
+        var audio = new NetEaseSameAudioEvidence(SourceAlbumId, candidate.Track, evidence, file, file);
+        Check(candidate with { SameAudioEvidence = audio }, false);
+        Check(candidate with { ReleaseEvidence = null, SameAudioEvidence = audio }, false);
+
+        void Check(TranslationCandidate item, bool expected)
+        {
+            Assert.Equal(expected, NetEaseTranslationProvider.RecordingMatches(input, item));
+            var original = item.OriginalCandidate;
+            var binding = new LyricsBinding("binding", "track", item.Original, original.SourceLabel,
+                false, 0, false, ProviderJson: original.RawJson);
+            Assert.Equal(expected, LibraryPrefetcher.QualityOf(binding, input));
+        }
+    }
+
+    [Fact]
+    public async Task AliasDoesNotOverrideLongTailReview()
+    {
+        using var provider = new AliasFixture("tail").Provider();
+        var input = RegionalFixture.Input;
+        var candidate = Assert.Single((await provider.LookupRecordingsAsync(input, default)).Candidates);
+        Assert.NotNull(candidate.ReleaseEvidence?.TrackAlias);
+        Assert.False(AutomaticLyricsMatcher.Assess(candidate.OriginalCandidate).Accepted);
+        Assert.Null(AutomaticLyricsMatcher.Select(input, [candidate.OriginalCandidate]));
+    }
+
+    sealed class AliasFixture(string variant)
+    {
+        readonly RegionalFixture apple = new("alias");
+        public List<string> ApplePaths { get; } = [];
+        public int ReleaseReads { get; private set; }
+        public NetEaseTranslationProvider Provider() => new(new Handler(Read), TimeSpan.Zero,
+            new Handler(uri => { ApplePaths.Add(uri.PathAndQuery); return apple.Read(uri); }));
+
+        object Read(Uri uri)
+        {
+            var first = Tw[0] with
+            {
+                Title = Tw[0].Title + (variant switch { "live" => " (Live)", "chinese-ver" => " (Chinese Ver.)", _ => "" }),
+                DurationMs = Tw[0].DurationMs + (variant switch { "500" => 500, "501" => 501, _ => 0 })
+            };
+            var extra = variant switch
+            {
+                "duplicate" => first,
+                "title-collision" => first with { Title = ChineseScript.Convert(first.Title, "simplified"), DurationMs = 250000 },
+                _ => first with { Title = "Bonus" }
+            };
+            var songs = new[] { first, Tw[1], extra }.Select((t, i) => new { id = SourceSongId + i,
+                name = t.Title, artists = new[] { new { name = t.Artist } }, duration = t.DurationMs,
+                album = new { id = SourceAlbumId, name = LocalAlbum }, disc = "1", position = i + 1 }).ToArray();
+            var album = new { id = SourceAlbumId, name = LocalAlbum, artist = new { name = LocalArtist },
+                size = songs.Length, publishTime = variant == "reissue-date" ? 1672531200000L : 1640995200000L, songs };
+            if (uri.AbsolutePath == $"/api/album/{SourceAlbumId}")
+            {
+                ReleaseReads++;
+                return new { code = 200, album };
+            }
+            if (uri.AbsolutePath == "/api/song/lyric")
+                return new { code = 200, lrc = new { lyric = variant == "tail" ? Original.Replace("02:30", "01:20") : Original } };
+            if (uri.Query.Contains("type=10")) return new { code = 200, result = new { albumCount = 1, albums = new[] { album } } };
+            bool localized = Tw.Any(t => Uri.UnescapeDataString(uri.Query).Contains(t.Title));
+            return new { code = 200, result = new { songs = localized ? songs : [] } };
+        }
+    }
+
     sealed class Fixture(string discovery)
     {
         public List<string> ApplePaths { get; } = [];

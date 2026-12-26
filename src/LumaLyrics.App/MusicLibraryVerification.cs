@@ -65,13 +65,15 @@ public partial class MainWindow
         void SelectSong(string id){browser.SongList.SelectedItem=browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Single(r=>r.Song.PersistentId==id);browser.SongList.ScrollIntoView(browser.SongList.SelectedItem);UpdateLayout();}
         try
         {
-            Width=1220;Height=820;MusicNav.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,MusicNav));await Task.Delay(200);UpdateLayout();
+            Width=1220;Height=820;MusicNav.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,MusicNav));for(int attempt=0;attempt<250&&browser.AlbumShelf.Albums.Count==0;attempt++)await Task.Delay(20);UpdateLayout();
             checks["albums.defaultEntry"]=browser.IsAlbumShelf && browser.AlbumShelf.Albums.Count>0;browser.ShowAllSongs();await Task.Delay(80);UpdateLayout();
             checks["musicLibrary.navigationOpensIntegratedPage"]=browser.IsVisible && LyricsPage.Visibility==Visibility.Collapsed && browser.SongList.Items.Count==3003;
             checks["musicLibrary.virtualizedRows"]=Descendants<ListBoxItem>(browser.SongList).Count() is >0 and <80;
             checks["musicLibrary.visibleCoversDecoded"]=Descendants<Image>(browser).Any(i=>i.Source is BitmapImage {PixelWidth:96,IsFrozen:true});
             checks["musicLibrary.lazyThumbnails"]=browser.CachedThumbnailCount is >0 and <=3;
             await Search("微光 浮光");checks["musicLibrary.multiFieldSearch"]=browser.SongList.Items.Count==1 && ((MusicLibraryView.MusicRow)browser.SongList.Items[0]).Song.PersistentId=="one";
+            await Search("微");await Search("微光 浮光");
+            checks["musicLibrary.indexBacktrackKeepsExactResult"]=browser.SongList.Items.Count==1 && ((MusicLibraryView.MusicRow)browser.SongList.Items[0]).Song.PersistentId=="one";
             SelectSong("one");var row=(ListBoxItem)browser.SongList.ItemContainerGenerator.ContainerFromItem(browser.SongList.SelectedItem);
             var manager=Descendants<Button>(row).Single(b=>b.Content?.ToString()=="管理");Click(manager);
             checks["musicLibrary.managementExactSongWithoutPlayback"]=managedSongs?.Single().PersistentId=="one"&&played.Count==0;
@@ -90,6 +92,13 @@ public partial class MainWindow
             Click(ButtonWith("播放所选"));await browser.ActivePlayback!;
             browser.SetNowPlaying(fixture[1].Track,true);
             checks["musicLibrary.nowPlayingTracksActualRecording"]=browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Single(r=>r.NowPlaying).Song.PersistentId=="two";
+            bool nativeAvailable=false;browser.ConfigureNativePlaybackAvailability(()=>nativeAvailable);browser.SetNowPlaying(fixture[1].Track,true);UpdateLayout();
+            SelectSong("two");var nonAppleRow=(ListBoxItem)browser.SongList.ItemContainerGenerator.ContainerFromItem(browser.SongList.SelectedItem);
+            checks["musicLibrary.nonAppleNativeControlsDisabled"]=!ButtonWith("播放所选").IsEnabled && !Descendants<Button>(nonAppleRow).Single(b=>b.Content?.ToString()=="\uE768").IsEnabled && Descendants<Button>(nonAppleRow).Single(b=>b.Content?.ToString()=="管理").IsEnabled && browser.SongList.Items.Count==3;
+            int priorPlayCount=played.Count;browser.SongList.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(this),0,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent});await browser.ActivePlayback!;
+            checks["musicLibrary.nonAppleKeyboardNativeGuard"]=played.Count==priorPlayCount;
+            nativeAvailable=true;browser.SetNowPlaying(fixture[1].Track,true);UpdateLayout();
+            checks["musicLibrary.appleNativeControlsRestored"]=ButtonWith("播放所选").IsEnabled;
             browser.SortChoice.SelectedIndex=2;UpdateLayout();
             checks["musicLibrary.albumSort"]=browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Select(r=>r.Song.Album).SequenceEqual(browser.SongList.Items.Cast<MusicLibraryView.MusicRow>().Select(r=>r.Song.Album).OrderBy(s=>s,StringComparer.CurrentCulture));
             Click(ButtonWith("歌词与译文管理"));checks["musicLibrary.cacheManagementPreserved"]=manageCount==1;
@@ -111,6 +120,7 @@ public partial class MainWindow
             mode=1;await browser.RefreshAsync();checks["musicLibrary.emptyLibraryState"]=browser.SongList.Items.Count==0 && browser.HasEmptyMessage;
             mode=2;await browser.RefreshAsync();checks["musicLibrary.readFailureState"]=browser.StatusText.Contains("暂时无法读取");
             mode=0;await Search("");await browser.RefreshAsync();checks["musicLibrary.refreshRecovers"]=browser.SongList.Items.Count==3003;
+            await Search("微光 浮光");checks["musicLibrary.indexInvalidatedOnSnapshot"]=browser.SongList.Items.Count==1 && ((MusicLibraryView.MusicRow)browser.SongList.Items[0]).Song.PersistentId=="one";
             await Search("微光");SelectSong("one");var verifiedRows=browser.SongList.ItemsSource;mode=5;await browser.RefreshAsync();
             checks["musicLibrary.unavailableMembershipPreservesVerifiedBrowsing"]=ReferenceEquals(verifiedRows,browser.SongList.ItemsSource) && browser.SearchBox.Text=="微光" && browser.SongList.SelectedItem is MusicLibraryView.MusicRow{Song.PersistentId:"one"} && browser.StatusText.Contains("主清单暂不可读");
             mode=0;await Search("");

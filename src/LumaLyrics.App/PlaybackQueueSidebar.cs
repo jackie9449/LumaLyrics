@@ -12,6 +12,7 @@ internal sealed class PlaybackQueueSidebar:IDisposable
     readonly Func<CancellationToken,Task<MusicQueueSnapshot>> read;
     readonly Func<CancellationToken,Task<MusicLibraryResult>> library;
     readonly Func<bool> busy;
+    readonly Action? invalidateShared;
     readonly DispatcherTimer timer=new();
     readonly RequestVersion versions=new();
     CancellationTokenSource? reading;
@@ -24,10 +25,10 @@ internal sealed class PlaybackQueueSidebar:IDisposable
     internal bool IsPolling=>timer.IsEnabled;
     bool Active=>enabled && !disposed && scope.IsVisible && owner.IsVisible && owner.WindowState!=WindowState.Minimized;
 
-    internal PlaybackQueueSidebar(Window owner,FrameworkElement scope,Func<CancellationToken,Task<MusicQueueSnapshot>> read,Func<CancellationToken,Task<MusicLibraryResult>> library,Action openLibrary,Func<bool>? busy=null,Func<MusicQueueSelection,CancellationToken,Task<LibraryPlayResult>>? play=null,Action? activate=null,Func<MusicQueueMove,CancellationToken,Task<LibraryPlayResult>>? reorder=null)
+    internal PlaybackQueueSidebar(Window owner,FrameworkElement scope,Func<CancellationToken,Task<MusicQueueSnapshot>> read,Func<CancellationToken,Task<MusicLibraryResult>> library,Action openLibrary,Func<bool>? busy=null,Func<MusicQueueSelection,CancellationToken,Task<LibraryPlayResult>>? play=null,Action? activate=null,Func<MusicQueueMove,CancellationToken,Task<LibraryPlayResult>>? reorder=null,Action? invalidateShared=null)
     {
-        this.owner=owner;this.scope=scope;this.read=read;this.library=library;this.busy=busy??(()=>false);
-        View=new(openLibrary,()=>{libraryLoaded=false;_=RefreshAsync();},true,play,activate,reorder){Visibility=Visibility.Visible};View.Apply(MusicQueueSnapshot.Unavailable(UiText.T("连接 Apple Music 后显示播放列表")));View.PlaybackCompleted+=RequestRefresh;
+        this.owner=owner;this.scope=scope;this.read=read;this.library=library;this.busy=busy??(()=>false);this.invalidateShared=invalidateShared;
+        View=new(openLibrary,()=>{libraryLoaded=false;invalidateShared?.Invoke();_=RefreshAsync(invalidateShared is not null);},true,play,activate,reorder){Visibility=Visibility.Visible};View.Apply(MusicQueueSnapshot.Unavailable(UiText.T("连接 Apple Music 后显示播放列表")));View.PlaybackCompleted+=RequestRefresh;
         View.PlaybackStarting+=()=>{timer.Stop();reading?.Cancel();versions.Next();ActiveRefresh=null;};
         scope.IsVisibleChanged+=VisibilityChanged;owner.StateChanged+=WindowStateChanged;timer.Tick+=Poll;
     }
@@ -46,6 +47,18 @@ internal sealed class PlaybackQueueSidebar:IDisposable
         if(!Active)return;
         if(ActiveRefresh?.IsCompleted==false){reading?.Cancel();versions.Next();ActiveRefresh=null;}
         Schedule(TimeSpan.FromMilliseconds(300));
+    }
+    internal void SharedQueueInvalidated(bool contextChanged)
+    {
+        if(disposed || invalidateShared is null)return;
+        reading?.Cancel();versions.Next();ActiveRefresh=null;timer.Stop();
+        if(contextChanged)
+            View.Apply(MusicQueueSnapshot.Unavailable(UiText.T("连接 Apple Music 后显示播放列表")));
+        if(Active)
+        {
+            if(busy() && !View.IsSelecting)View.WaitingForSelection();
+            Schedule(TimeSpan.FromMilliseconds(300));
+        }
     }
     internal void ObserveTrack(Track? track)
     {

@@ -9,7 +9,7 @@ public static partial class MatchRules
     const RegexOptions LabelOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     const string RemasterLabel = @"(?:[0-9]{4}\s+)?remaster(?:ed)?";
     const string AlbumEditionLabel = RemasterLabel
-        + @"|[0-9]+(?:st|nd|rd|th)\s+anniversary(?:\s*/\s*deluxe)?|deluxe(?:\s+(?:edition|version))?|(?:special|expanded)\s+edition|super\s+deluxe(?:\s+edition)?";
+        + @"|[0-9]+(?:st|nd|rd|th)\s+anniversary(?:\s*/\s*deluxe)?|bonus\s+track\s+(?:edition|version)|deluxe(?:\s+(?:edition|version))?|(?:special|expanded)\s+edition|super\s+deluxe(?:\s+edition)?";
     const string TitleRemasterLabel = "(?:" + RemasterLabel + "|リマスター|rimasutā|rimasuta)";
     const string FeatureMarker = @"(?:feat(?:uring)?|ft)(?:\.\s*|\s+)";
     const string BracketedFeatureMarker = @"(?:" + FeatureMarker + @"|(?:feat|ft)(?=[\p{IsCJKUnifiedIdeographs}\p{IsHiragana}\p{IsKatakana}]))";
@@ -213,6 +213,21 @@ public static partial class MatchRules
     public static bool SameRecordingVersion(Track left, Track right)
         => RecordingVersions(left) == RecordingVersions(right) && !HasConflictingLiveAnnotations(left, right);
 
+    [GeneratedRegex(@"\b(?:chinese|mandarin|cantonese|japanese|korean|english|spanish|french|thai)\s+ver(?:sion|\.)?(?!\w)"
+        + @"|中文版|国语版|國語版|粤语版|粵語版|日语版|日語版|日文版|韩语版|韓語版|韩文版|英文版|英语版|英語版|日本語\s*(?:version|ver\.?|バージョン)"
+        + @"|\b(?:tv\s+size|short\s+ver(?:sion|\.)?|full\s+ver(?:sion|\.)?)(?!\w)"
+        + @"|不插电|不插電|钢琴版|鋼琴版|木吉他版|吉他版|交响版|交響版|合唱版|独唱版|獨唱版|演唱会|演唱會|改编版|改編版|dj\s*版", LabelOptions)]
+    private static partial Regex StrictVersionLabel();
+
+    public static bool SameStrictRecordingVersion(Track left, Track right)
+    {
+        return SameRecordingVersion(left, right) && Labels(left).SetEquals(Labels(right));
+
+        static HashSet<string> Labels(Track track) => StrictVersionLabel()
+            .Matches((track.Title + " " + track.Album).Normalize(NormalizationForm.FormKC))
+            .Select(match => Normalize(match.Value)).ToHashSet(StringComparer.Ordinal);
+    }
+
     internal static bool HasConflictingLiveAnnotations(Track left, Track right)
         => ConflictingLiveVenues(left.Title, right.Title) || ConflictingLiveVenues(left.Album, right.Album);
 
@@ -332,12 +347,16 @@ public static partial class MatchRules
     public static ScoredCandidate Score(Track track, LyricsCandidate c)
     {
         Track source = c.Track;
+        if(c.ProviderName=="QqMusic" && c.VerifiedQqJson is {} proof && proof!=c.RawJson)
+            return new(c,0,false,"发行曲目凭证未通过核验");
         if (HasConflictingLiveAnnotations(track, source)) return new(c, 0, false, "录音版本不同");
         if(c.CatalogMatch?.Confirms(track,c)==true)
         {
             double seconds=Math.Abs(track.DurationMs!.Value-c.Track.DurationMs!.Value)/1000;
             return new(c,1,true,$"发行曲目已核对 · 时长差 {seconds:0.0} 秒");
         }
+        if(c.CatalogMatch is not null && c.ProviderName=="QqMusic")
+            return new(c,0,false,"发行曲目凭证未通过核验");
         var titleMatch = CompareNames(track.Title, source.Title);
         bool directTitleExact = titleMatch == NameMatch.Exact;
         var albumMatch = CompareAlbums(track.Album, source.Album);

@@ -30,7 +30,11 @@ public static class MusicPlaybackConfirmation
                     token.ThrowIfCancellationRequested();
                     if(actual is {Status:PlayState.Playing} && actual.CapturedUtc>=issuedUtc && actual.SessionId.Contains("AppleMusic",StringComparison.OrdinalIgnoreCase) && matches(actual.Track))return true;
                 }
-                catch(TimeoutException){if(pending?.IsCompleted==true){_=pending.Exception;pending=null;}}
+                catch(TimeoutException)
+                {
+                    // The soft wait can time out just before the probe succeeds. Preserve that result.
+                    if(pending?.Exception?.InnerException is TimeoutException)pending=null;
+                }
                 catch(Exception ex) when(ex is InvalidOperationException or ExternalException){pending=null;}
                 var delay=options.Timeout-watch.Elapsed;if(delay<=TimeSpan.Zero)break;
                 await Task.Delay(delay<options.PollInterval?delay:options.PollInterval,token);

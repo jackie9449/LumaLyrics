@@ -142,20 +142,43 @@ public partial class MainWindow
                     lyrics.Current=string.Join(" ",Enumerable.Repeat("We follow the evening light all the way home",4));
                     await Settle();
                     await Task.Delay(550);
+                    double wrapHeight=floating.ActualHeight;
                     lyrics.Current="The quiet road";
                     await floating.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                    var heights=new List<double>();
                     foreach(int frame in Enumerable.Range(1,3))
                     {
                         await Task.Delay(45);
-                        CheckPaperFrame("shrinkingTransition-"+frame,expectOverflow:true);
+                        CheckPaperFrame("shrinkingTransition-"+frame,expectSmoothShrink:true);
+                        heights.Add(floating.ActualHeight);
                     }
                     await Task.Delay(400);
                     CheckPaperFrame("settledAfterShrink");
+                    checks["overlayCorners.paper.smoothShrinkConverges"]=wrapHeight>floating.ActualHeight+40 && heights.Zip(heights.Skip(1),(a,b)=>b<=a+1).All(x=>x) && heights[0]>=floating.ActualHeight;
+
+                    // Preserve the original instant-snap overflow-mask check (35c9d95).
+                    floating.HeightEasingDisabled=true;
+                    try
+                    {
+                        lyrics.Current=string.Join(" ",Enumerable.Repeat("We follow the evening light all the way home",4));
+                        await Settle();
+                        await Task.Delay(550);
+                        lyrics.Current="The quiet road";
+                        await floating.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+                        foreach(int frame in Enumerable.Range(1,3))
+                        {
+                            await Task.Delay(45);
+                            CheckPaperFrame("overflowSnap-"+frame,expectOverflow:true);
+                        }
+                        await Task.Delay(400);
+                        CheckPaperFrame("settledAfterOverflowSnap");
+                    }
+                    finally{floating.HeightEasingDisabled=false;}
                 }
             }
             finally{lyrics.Current=originalText;lyrics.CurrentTranslation="";scene.Background=originalBackground;}
 
-            void CheckPaperFrame(string name,bool expectOverflow=false)
+            void CheckPaperFrame(string name,bool expectOverflow=false,bool expectSmoothShrink=false)
             {
                 var surface=(FrameworkElement)floating.LyricSurface.FindName("Surface");
                 var dpi=VisualTreeHelper.GetDpi(surface);
@@ -193,6 +216,8 @@ public partial class MainWindow
                 checks[key+".symmetricCapsule"]=first<last && error<=3;
                 if(expectOverflow)
                     checks[key+".capturedDuringOverflow"]=floating.LyricSurface.TransitionState.OutgoingOpacity>0 && ink.Bottom>surface.RenderSize.Height+20;
+                if(expectSmoothShrink)
+                    checks[key+".capturedDuringTransition"]=floating.LyricSurface.TransitionState.OutgoingOpacity>0;
                 checks[key+".measurements"]=new{EdgeErrorPx=error,PhysicalHeight=image.Height,LayoutHeight=height,InkHeight=ink.Height*dpi.DpiScaleY};
             }
         }

@@ -40,10 +40,11 @@ public sealed partial class PlaybackCoordinator
 
     internal void SaveManualLyricTiming(LibraryPreparationTarget target,ManualLyricTiming timing,LyricTimingModel? model)
     {
-        var binding=repository.Save(target.Track,timing.MakeLrc(),timing.HasDraft?"离线打轴 · 已校对":"手动打轴",true,
+        var raw=timing.MakeLrc();
+        var binding=SaveIndividual(target.Track,()=>repository.Save(target.Track,raw,timing.HasDraft?"离线打轴 · 已校对":"手动打轴",true,
             providerJson:timing.HasDraft && model is not null?JsonSerializer.Serialize(new
             {source=model.Source,modelRevision=model.ModelRevision,lyricsLanguage=model.LyricsLanguage,acceptedInTimingEditor=true}):null,
-            expectedLibrary:Member(target),expectedBindingId:target.BindingId);
+            expectedLibrary:Member(target),expectedBindingId:target.BindingId));
         ApplyLibraryOriginal(target,binding);
     }
 

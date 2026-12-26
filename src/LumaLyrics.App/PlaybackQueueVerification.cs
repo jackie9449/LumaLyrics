@@ -116,8 +116,13 @@ public partial class MainWindow
             Width=1220;Height=820;browser.HideQueue();browser.ShowAllSongs();browser.SearchBox.Text="";await Task.Delay(170);UpdateLayout();VisualVerification.Save((FrameworkElement)Content,Path.Combine(directory,"playback-queue-song-actions.png"),true);
             await VerifyNativeQueueStructureAsync(checks);
             await OpenQueue();mode=7;Click(browser.QueuePanel.RefreshButton);var pendingRead=browser.ActiveQueueRefresh!;browser.HideQueue();await pendingRead;checks["queue.leavingCancelsRead"]=readCancelled>0 && !browser.IsQueueVisible;
-            mode=0;Click(RowButton("one","插播"));older=browser.ActivePlayback!;Click(RowButton("three","插播"));var pendingInsert=browser.ActivePlayback!;browser.Dispose();await Task.WhenAll(older,pendingInsert);
-            checks["queue.disposeCancelsActiveAndPendingInsertions"]=insertCancelled==1 && inserted.Count==4;
+            mode=0;using var oldPlayer=new CancellationTokenSource();using var newPlayer=new CancellationTokenSource();var preference=oldPlayer;
+            browser.ConfigureNativePlaybackAvailability(()=>true,()=>preference.Token);
+            int priorCancellation=insertCancelled;Click(RowButton("one","插播"));older=browser.ActivePlayback!;Click(RowButton("three","插播"));var queuedOld=browser.ActivePlayback!;
+            oldPlayer.Cancel();preference=newPlayer;await Task.WhenAll(older,queuedOld);
+            checks["queue.playerSwitchCancelsActiveAndPendingInsertions"]=insertCancelled==priorCancellation+1&&inserted.Count==4;
+            priorCancellation=insertCancelled;Click(RowButton("one","插播"));older=browser.ActivePlayback!;Click(RowButton("three","插播"));var pendingInsert=browser.ActivePlayback!;browser.Dispose();await Task.WhenAll(older,pendingInsert);
+            checks["queue.disposeCancelsActiveAndPendingInsertions"]=insertCancelled==priorCancellation+1 && inserted.Count==4;
         }
         catch{File.WriteAllText(Path.Combine(directory,"queue-check.partial.json"),System.Text.Json.JsonSerializer.Serialize(checks,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));throw;}
         finally{browser.Dispose();MainPageHost.Children.Remove(browser);musicLibrary=originalLibrary;ShowLyricsPage();vm.Title=originalTitle;vm.Artist=originalArtist;Width=1220;Height=820;SelectUiTheme(originalTheme);Update();}

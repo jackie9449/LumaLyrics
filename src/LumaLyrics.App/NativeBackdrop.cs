@@ -28,6 +28,24 @@ internal sealed class NativeBackdrop : IDisposable
     }
     void OpacityChanged(object? sender,EventArgs e)=>Refresh();
     internal bool HostVisible=>host?.IsVisible==true;
+    internal bool GlassUsingEffectPipeline=>host?.UsingEffectPipeline==true;
+    internal bool UsingLiquidRefraction=>host?.UsingLiquidRefraction==true;
+    internal LiquidRefractionFallbackReason RefractionFallbackReason=>host?.RefractionFallbackReason??LiquidRefractionFallbackReason.Disabled;
+    internal string? RefractionError=>host?.RefractionError;
+    internal long RefractionCapturedFrames=>host?.RefractionCapturedFrames??0;
+    internal long RefractionRenderedFrames=>host?.RefractionRenderedFrames??0;
+    internal bool DisplayAffinityApplied=>host?.DisplayAffinityApplied==true;
+    internal RegionLuminanceSummary? LatestRegionLuminance=>host?.LatestRegionLuminance;
+    internal event Action<RegionLuminanceSummary>? RegionLuminanceUpdated;
+    internal void SetLightPosition(double x,double y)=>host?.SetLightPosition(x,y);
+    internal void SimulateRefractionFallback(LiquidRefractionFallbackReason reason)
+    {
+        host?.SimulateRefractionFallback(reason);
+        UpdateStatus();
+    }
+    internal float GlassBlurAmount=>host?.CurrentBlurAmount??0;
+    internal float GlassSaturation=>host?.CurrentSaturation??0;
+    internal string? GlassEffectError=>host?.EffectError;
     internal bool HostInputTransparent=>host?.IsInputTransparent==true;
     internal nint HostHandle=>host?.Handle??0;
     internal float HostOpacity=>HostVisible?host?.Opacity??0:0;
@@ -41,7 +59,19 @@ internal sealed class NativeBackdrop : IDisposable
         bool nextAllowed=requested && !SystemParameters.HighContrast && TransparencyAllowed();
         if(force || nextAllowed!=allowed)unavailable=false;allowed=nextAllowed;
         Refresh();
-        Status=!requested?"背景模糊未启用":!allowed?"使用半透明材质 · 系统透明效果不可用":Accepted?"实时圆角背景柔化 · 文字保持清晰":window.IsVisible?"使用半透明材质 · 系统玻璃不可用":"显示悬浮歌词后预览实时玻璃";
+        UpdateStatus();
+    }
+    void UpdateStatus()
+    {
+        bool requested=appearance.SystemBlur && !appearance.Transparent && appearance.Opacity>0 && appearance.Material is "liquid" or "frost";
+        if(!requested)Status="背景模糊未启用";
+        else if(!allowed)Status="使用半透明材质 · 系统透明效果不可用";
+        else if(UsingLiquidRefraction)Status="真·液态光学折射 · 文字保持清晰";
+        else if(appearance.LiquidRefraction && appearance.Material=="liquid" && Accepted && RefractionFallbackReason==LiquidRefractionFallbackReason.DrmBlackFrame)
+            Status="受保护画面已回退至系统玻璃 · 文字保持清晰";
+        else if(appearance.LiquidRefraction && appearance.Material=="liquid" && Accepted && RefractionFallbackReason is not (LiquidRefractionFallbackReason.None or LiquidRefractionFallbackReason.Disabled))
+            Status="折射不可用，已回退至系统玻璃 · 文字保持清晰";
+        else Status=Accepted?"实时圆角背景柔化 · 文字保持清晰":window.IsVisible?"使用半透明材质 · 系统玻璃不可用":"显示悬浮歌词后预览实时玻璃";
     }
     public void Refresh()
     {
@@ -49,11 +79,14 @@ internal sealed class NativeBackdrop : IDisposable
         if(unavailable || !allowed || !window.IsVisible || NativeWindow.Handle(window)==0){host?.Hide();Accepted=false;return;}
         try
         {
-            host??=new(window);host.Update(appearance);Accepted=host.IsVisible;
+            if(host is null){host=new(window);host.RegionLuminanceUpdated+=OnRegionLuminance;}
+            host.Update(appearance);Accepted=host.IsVisible;
+            UpdateStatus();
         }
         catch(Exception ex) when(ex is EntryPointNotFoundException or DllNotFoundException or ExternalException or TypeLoadException or NotSupportedException or InvalidCastException)
-        {host?.Dispose();host=null;Accepted=false;unavailable=true;}
+        {if(host is not null)host.RegionLuminanceUpdated-=OnRegionLuminance;host?.Dispose();host=null;Accepted=false;unavailable=true;}
     }
+    void OnRegionLuminance(RegionLuminanceSummary summary)=>RegionLuminanceUpdated?.Invoke(summary);
     public void RoundRegion(double radius)
     {
         var handle=NativeWindow.Handle(window);if(handle==0)return;
@@ -71,5 +104,5 @@ internal sealed class NativeBackdrop : IDisposable
         try {using var key=Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");return key?.GetValue("EnableTransparency") is not int v || v!=0;}
         catch(System.Security.SecurityException){return false;}
     }
-    public void Dispose(){if(disposed)return;disposed=true;SystemEvents.UserPreferenceChanged-=preferencesChanged;opacityProperty.RemoveValueChanged(window,OpacityChanged);host?.Dispose();host=null;Accepted=false;}
+    public void Dispose(){if(disposed)return;disposed=true;SystemEvents.UserPreferenceChanged-=preferencesChanged;opacityProperty.RemoveValueChanged(window,OpacityChanged);if(host is not null)host.RegionLuminanceUpdated-=OnRegionLuminance;host?.Dispose();host=null;Accepted=false;}
 }

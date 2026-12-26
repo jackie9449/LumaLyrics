@@ -105,6 +105,8 @@ public sealed class AppearanceEditor : UserControl
         var layout=Columns();tabs.Items.Add(Tab(UiText.T("背景与布局"),layout.Grid));
         AddCheck(layout.Left,"transparent",UiText.T("完全透明背景"),a=>a with{Transparent=checks["transparent"].IsChecked==true});
         AddCheck(layout.Right,"blur",UiText.T("系统背景模糊（玻璃主题）"),a=>a with{SystemBlur=checks["blur"].IsChecked==true});
+        AddCheck(layout.Left,"refraction",UiText.T("液态光学折射（实验性）"),a=>a with{LiquidRefraction=checks["refraction"].IsChecked==true});
+        layout.Left.Children.Add(Label(UiText.T("启用后仅在本地显存读取悬浮窗背后画面用于实时折射与边缘色散，不保存或上传任何图像；受保护视频或系统受限时自动回退。"),11,"#8E99AE"));
         AddColor(layout.Left,"background",UiText.T("背景底色"),a=>a.Background,(a,v)=>a with{Background=v});
         AddSlider(layout.Right,"opacity",UiText.T("背景不透明度"),0,1,.001,a=>a with{Opacity=sliders["opacity"].Value},true);
         AddSlider(layout.Left,"glass",UiText.T("材质高光 / 渐层强度"),0,1,.05,a=>a with{GlassIntensity=sliders["glass"].Value},true);
@@ -200,7 +202,7 @@ public sealed class AppearanceEditor : UserControl
         var data=new Dictionary<string,double>{{"size",current.FontSize},{"nextScale",current.NextScale},{"nextOpacity",current.NextOpacity},{"shadowStrength",current.ShadowStrength},{"opacity",current.Opacity},{"glass",current.GlassIntensity},{"radius",current.CornerRatio!.Value},{"width",current.Width},{"padding",current.Padding},{"gap",current.LineGap},{"transition",current.TransitionMs}};
         foreach(var (id,value) in data){sliders[id].Value=value;values[id].Text=FormatValue(id,value,id is "nextScale" or "nextOpacity" or "shadowStrength" or "opacity" or "glass" or "radius");}
         colors["text"].Text=current.Color;colors["background"].Text=current.Background;colors["accent"].Text=current.Accent;
-        checks["two"].IsChecked=current.TwoLines;checks["shadow"].IsChecked=current.Shadow;checks["transparent"].IsChecked=current.Transparent;checks["blur"].IsChecked=current.SystemBlur;checks["border"].IsChecked=current.Border;checks["animations"].IsChecked=current.Animations;
+        checks["two"].IsChecked=current.TwoLines;checks["shadow"].IsChecked=current.Shadow;checks["transparent"].IsChecked=current.Transparent;checks["blur"].IsChecked=current.SystemBlur;checks["refraction"].IsChecked=current.LiquidRefraction;checks["border"].IsChecked=current.Border;checks["animations"].IsChecked=current.Animations;
         checks["adaptive"].IsChecked=current.AdaptiveContrast;
         syncing=false;ValidateColors();RefreshPreview();
     }
@@ -213,6 +215,7 @@ public sealed class AppearanceEditor : UserControl
         sliders["opacity"].IsEnabled=hasBackground;colors["background"].IsEnabled=hasBackground;checks["border"].IsEnabled=hasBackground;
         sliders["glass"].IsEnabled=hasBackground && current.Material is "liquid" or "frost" or "aurora" or "material" or "paper";
         checks["blur"].IsEnabled=hasBackground && current.Material is "liquid" or "frost";
+        checks["refraction"].IsEnabled=hasBackground && current.Material=="liquid" && current.SystemBlur;
         sliders["shadowStrength"].IsEnabled=current.Shadow;
         checks["adaptive"].IsEnabled=current.Material=="liquid" && !current.Transparent;
         if(checks["adaptive"].IsChecked!=current.AdaptiveContrast){bool wasSyncing=syncing;syncing=true;checks["adaptive"].IsChecked=current.AdaptiveContrast;syncing=wasSyncing;}

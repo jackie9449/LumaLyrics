@@ -17,6 +17,7 @@ try {
     $cases+=@('matpac-gate.npz','instrument-features.npy')
     $cases+=@('offline-translation-queue.json','offline-translation.lock','own.argosmodel','own.whl')
     $cases+=@('source-models/metadata.json')
+    $cases+=@('pending-individual-overrides.json','pending-individual-overrides.json.0123456789abcdef0123456789abcdef.tmp','album-apply-job.json','album-apply-job.json.0123456789abcdef0123456789abcdef.tmp')
     foreach($name in $cases){
         $fixtureFile=Join-Path $fixtureRoot $name
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($fixtureFile)) | Out-Null

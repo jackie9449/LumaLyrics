@@ -36,13 +36,40 @@ public sealed class ProviderPacingTests
         });
 
         using IDisposable provider=netEase?new NetEaseTranslationProvider(handler,interval):new LrclibProvider(handler,minimumInterval:interval);
-        Task Lookup()=>provider is NetEaseTranslationProvider secondary?secondary.LookupAsync(Track,default):((LrclibProvider)provider).LookupAsync(Track,default);
-        await Task.WhenAll(Lookup(),Lookup()).WaitAsync(TimeSpan.FromSeconds(8));
+        Task Lookup(Track track)=>provider is NetEaseTranslationProvider secondary?secondary.LookupAsync(track,default):((LrclibProvider)provider).LookupAsync(track,default);
+        // Distinct exact recordings still obey pacing. Equal concurrent requests now join one flight.
+        await Task.WhenAll(Lookup(Track),Lookup(Track with { DurationMs = 10001 })).WaitAsync(TimeSpan.FromSeconds(8));
 
         var times=starts.ToArray();
         Assert.Equal(2,times.Length);
         Assert.True(times[1]-times[0]>=interval-TimeSpan.FromMilliseconds(35));
         Assert.InRange(times[1]-await firstResponse.Task,TimeSpan.Zero,interval-TimeSpan.FromMilliseconds(120));
+    }
+
+    [Fact]
+    public async Task NetEaseOriginalAndTranslationConsumersShareExactRecordingSearch()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        using var provider = new NetEaseTranslationProvider(new Handler(async token =>
+        {
+            Interlocked.Increment(ref calls); started.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return new(HttpStatusCode.OK) { Content = new StringContent("""{"code":200,"result":{"songs":[]}}""") };
+        }), TimeSpan.Zero);
+        using var foregroundCancellation = new CancellationTokenSource();
+        var original = provider.LookupRecordingsAsync(Track, foregroundCancellation.Token);
+        await started.Task;
+        var translation = provider.LookupAsync(Track, default);
+        foregroundCancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => original);
+        release.SetResult();
+        Assert.Empty(await translation);
+        Assert.Equal(1, calls);
+        // A later caller gets a new attempt; an empty catalog is not a permanent success/failure cache.
+        Assert.Empty(await provider.LookupAsync(Track, default));
+        Assert.Equal(2, calls);
     }
 
     sealed class Handler(Func<CancellationToken,Task<HttpResponseMessage>> send):HttpMessageHandler

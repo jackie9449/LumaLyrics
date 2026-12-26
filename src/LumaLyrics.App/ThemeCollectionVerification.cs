@@ -38,7 +38,7 @@ public partial class MainWindow
         var songs=Enumerable.Range(0,24).Select(i=>new MusicLibrarySong("original-theme-fixture",i.ToString(),new Track(titles[i%titles.Length],"浮光工作室","创作集 · "+(i/3+1),180000),paths[i%6])).ToArray();
         coordinator.Import(songs[0].Track,"[00:00]微风轻轻推开了窗\n[00:12]城市在远处慢慢发亮\n[00:24]把此刻，轻轻唱成一束光。\n[00:36]让旋律停留在你身旁\n[00:48]那些未曾说出口的向往\n[01:00]都随着音乐，去往远方", "原创主题预览",false);
         await coordinator.RefreshArtworkAsync();
-        currentIndex=2;SetArtwork(File.ReadAllBytes(paths[0]));vm.Time="00:24 / 03:00";vm.Position=24000;vm.Duration=180000;vm.Status="浮光 · 原创界面预览";vm.Quality="音乐与文字，都在此刻相遇。";
+        coordinator.SetTranslationVerificationSnapshot(songs[0].Track,24000);Tick();SetArtwork(File.ReadAllBytes(paths[0]));vm.Time="00:24 / 03:00";vm.Position=24000;vm.Duration=180000;vm.Status="浮光 · 原创界面预览";vm.Quality="音乐与文字，都在此刻相遇。";
         playbackSidebar.View.SetLibrary(songs);playbackSidebar.View.Apply(new(songs[0].Track,songs.Skip(1).Take(8).Select(s=>new MusicQueueEntry(s.Track)).ToArray(),true,true,DateTimeOffset.UtcNow,"原创界面示例"));
         var browser=new MusicLibraryView(_=>Task.FromResult(new MusicLibraryResult(songs,"原创主题预览")),(_,_)=>Task.FromResult(new LibraryPlayResult(true,"原创示例")),()=>{},()=>{},()=>{},vm,()=>{},()=>{},()=>{});
         MainPageHost.Children.Add(browser);browser.Visibility=Visibility.Collapsed;
@@ -54,6 +54,7 @@ public partial class MainWindow
                 var picture=VisualVerification.Render((FrameworkElement)Content,true);images.Add((theme.Name,picture));
                 VisualVerification.Save((FrameworkElement)Content,Path.Combine(directory,"collection-playback-"+theme.Id+".png"),true);
                 checks[key+".originalAndQueueRetained"]=displayed?.Groups.Count==6 && playbackSidebar.View.Snapshot?.Upcoming.Count==8 && currentIndex==2;
+                checks[key+".originalQueueIndex"]=new{Groups=displayed?.Groups.Count,Queue=playbackSidebar.View.Snapshot?.Upcoming.Count,Index=currentIndex};
                 checks[key+".squareArtworkAndReadableLyrics"]=Math.Abs(ArtworkBorder.ActualWidth-ArtworkBorder.ActualHeight)<.5 && lyricBlocks[2].ActualWidth>120 && lyricBlocks[2].FontSize>=27;
                 checks[key+".actualOriginalCoverRendered"]=Artwork.Source is BitmapImage{PixelWidth:900} && CoverPlaceholder.Visibility==Visibility.Collapsed;
                 checks[key+".floatingPaletteAndSettingsIndependent"]=floating==OverlayAppearance.From(settings) && toolbar==overlay.Toolbar.Background.ToString();
@@ -86,7 +87,7 @@ public partial class MainWindow
         }
         finally
         {
-            browser.Dispose();MainPageHost.Children.Remove(browser);ShowLyricsPage();Artwork.Source=oldSource;artworkPalette=oldPalette;SelectUiTheme(original,false);Width=width;Height=height;
+            browser.Dispose();MainPageHost.Children.Remove(browser);ShowLyricsPage();coordinator.SetTranslationVerificationSnapshot(null,0);Artwork.Source=oldSource;artworkPalette=oldPalette;SelectUiTheme(original,false);Width=width;Height=height;
         }
     }
 }

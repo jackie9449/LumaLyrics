@@ -17,7 +17,7 @@ internal sealed partial class MusicLibraryView
     {
         commands.Children.Add(playlistOrder);commands.Children.Add(playlistRepeat);playlistOrder.IsEnabled=playlistRepeat.IsEnabled=playPlaylistSelection is not null;
         AutomationProperties.SetName(playlistOrder,UiText.T("歌单播放顺序"));AutomationProperties.SetName(playlistRepeat,UiText.T("歌单循环方式"));
-        playlistTracks.SelectionChanged+=(_,_)=>{if(showingPlaylists)playSelected.IsEnabled=playlistTracks.SelectedItem is PlaylistTrack{CanContinue:true};};
+        playlistTracks.SelectionChanged+=(_,_)=>{if(showingPlaylists)playSelected.IsEnabled=NativePlaybackAvailable&&playlistTracks.SelectedItem is PlaylistTrack{CanContinue:true};};
         PlaylistTrack? Row(DependencyObject? node)
         {
             while(node is not null && node!=playlistTracks){if(node is ListBoxItem{DataContext:PlaylistTrack row})return row;node=System.Windows.Media.VisualTreeHelper.GetParent(node);}return null;
@@ -34,8 +34,8 @@ internal sealed partial class MusicLibraryView
     }
     void UpdatePlaylistSelectedControl(bool active)
     {
-        if(!showingPlaylists){playSelected.Content=UiText.T("播放所选");playSelected.IsEnabled=songs.SelectedItem is MusicRow{Song.CanPlay:true};return;}
+        if(!showingPlaylists){playSelected.Content=UiText.T("播放所选");playSelected.IsEnabled=NativePlaybackAvailable&&songs.SelectedItem is MusicRow{Song.CanPlay:true};return;}
         playSelected.Content=UiText.T("从所选歌曲播放");playSelected.Visibility=active && selectedPlaylist is not null && playPlaylistSelection is not null?Visibility.Visible:Visibility.Collapsed;
-        playSelected.IsEnabled=playlistTracks.SelectedItem is PlaylistTrack{CanContinue:true};
+        playSelected.IsEnabled=NativePlaybackAvailable&&playlistTracks.SelectedItem is PlaylistTrack{CanContinue:true};
     }
 }
