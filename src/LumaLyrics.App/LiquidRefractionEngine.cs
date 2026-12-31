@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Numerics;
 using LumaLyrics.Infrastructure;
 using static LumaLyrics.App.D3D11Native;
 
@@ -26,6 +27,54 @@ internal sealed class LiquidRefractionEngine : IDisposable
         }
         """;
 
+    // Evaluate the lens in upright display pixels; only this final lookup rotates to raw DXGI pixels.
+    const string OrientedUvHlsl = """
+        float2 uprightUv(float2 p, float2 size, float rot) {
+            if(rot==2) return float2(p.y,size.y-p.x)/size;
+            if(rot==3) return 1.0-p/size;
+            if(rot==4) return float2(size.x-p.y,p.x)/size;
+            return p/size;
+        }
+        """ + "\n";
+
+    // Same order as Android DrawLens: true separable Gaussian on the upright content
+    // (tile mode Clamp), followed by the RuntimeShader-equivalent RGB lookup. Paired
+    // bilinear samples are algebraically equivalent to the discrete Gaussian weights.
+    const string BlurPsHlsl = OrientedUvHlsl + """
+        Texture2D scene : register(t0);
+        SamplerState sceneSamp : register(s0);
+        cbuffer BlurParams : register(b0) {
+            float2 inSize; float2 outSize;
+            float2 offset; float rotation; float pairCount;
+            float2 axis; float centerWeight; float pad;
+            float4 pairs[16];
+        };
+        float3 sceneAt(float2 p) {
+            float2 s=offset+clamp(p,0.5,outSize-0.5);
+            return scene.SampleLevel(sceneSamp,uprightUv(s,inSize,rotation),0).rgb;
+        }
+        float4 main(float4 pos:SV_POSITION,float2 uv:TEXCOORD0):SV_TARGET {
+            float3 c=sceneAt(pos.xy)*centerWeight;
+            [loop] for(int i=0;i<(int)pairCount;i++){
+                float2 d=axis*pairs[i].x;
+                c+=(sceneAt(pos.xy+d)+sceneAt(pos.xy-d))*pairs[i].y;
+            }
+            return float4(c,1.0);
+        }
+        """;
+
+    // Exact RGB crop comparison between desktop generations. No pixels ever leave
+    // VRAM for change detection. Occlusion counts only non-discarded samples.
+    const string ComparePsHlsl = """
+        Texture2D oldScene:register(t0);
+        Texture2D newScene:register(t1);
+        float4 main(float4 pos:SV_POSITION,float2 uv:TEXCOORD0):SV_TARGET {
+            int3 p=int3(int2(pos.xy),0);
+            if(all(oldScene.Load(p).rgb==newScene.Load(p).rgb))discard;
+            return float4(1,1,1,1);
+        }
+        """;
+
     const string RefractionPsHlsl = """
         Texture2D bgTex : register(t0);
         SamplerState bgSamp : register(s0);
@@ -38,13 +87,10 @@ internal sealed class LiquidRefractionEngine : IDisposable
             float blurSigma;
             float refractionPx;
             float dispersionPx;
-            float rimBandPx;
+            float minBevelPx;
             float saturation;
-            float specularStrength;
-            float tintOpacity;
-            float2 lightPos;
-            float3 tintColor;
-            float pad0;
+            float rotation;
+            float fade; float2 pad;
         };
 
         float sdRoundedBox(float2 p, float2 halfSize, float r) {
@@ -52,106 +98,59 @@ internal sealed class LiquidRefractionEngine : IDisposable
             return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
         }
 
-        float2 sdRoundedNormal(float2 p, float2 halfSize, float r) {
-            float e = 1.0;
-            float dx = sdRoundedBox(p + float2(e, 0), halfSize, r) - sdRoundedBox(p - float2(e, 0), halfSize, r);
-            float dy = sdRoundedBox(p + float2(0, e), halfSize, r) - sdRoundedBox(p - float2(0, e), halfSize, r);
-            float2 g = float2(dx, dy);
-            float len = length(g);
-            return len > 1e-4 ? g / len : float2(0, -1);
-        }
-
-        float3 sampleOptical(float2 uv, float2 pxStep, float sigma) {
-            if (sigma < 0.25) return bgTex.Sample(bgSamp, uv).rgb;
-            float r1 = sigma * 0.55;
-            float r2 = sigma * 1.15;
-            float3 sum = bgTex.Sample(bgSamp, uv).rgb * 0.20;
-            float total = 0.20;
-            [unroll] for (int i = 0; i < 8; i++) {
-                float a = i * 0.785398163;
-                float2 d = float2(cos(a), sin(a)) * pxStep;
-                sum += bgTex.Sample(bgSamp, uv + d * r1).rgb * 0.065;
-                total += 0.065;
-            }
-            [unroll] for (int j = 0; j < 12; j++) {
-                float a = (j + 0.5) * 0.523598776;
-                float2 d = float2(cos(a), sin(a)) * pxStep;
-                sum += bgTex.Sample(bgSamp, uv + d * r2).rgb * 0.023;
-                total += 0.023;
-            }
-            return sum / total;
+        float3 soft(float2 p) {
+            return bgTex.SampleLevel(bgSamp,clamp(p,0.5,outSize-0.5)/outSize,0).rgb;
         }
 
         float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-            float2 px = uv * outSize;
-            float2 halfSize = outSize * 0.5;
-            float2 local = px - halfSize;
-            float r = min(cornerRadius, min(halfSize.x, halfSize.y));
-            float d = sdRoundedBox(local, halfSize, r);
-            float alpha = saturate(0.5 - d);
-            if (alpha <= 0.001) return float4(0, 0, 0, 0);
-
-            float distIn = max(0.0, -d);
-            float rimT = saturate(1.0 - distIn / max(rimBandPx, 1.0));
-            // Smooth convex bevel curve: flat clear center, strong optical refraction at the rim.
-            float curve = rimT * rimT * (3.0 - 2.0 * rimT);
-            float2 n = sdRoundedNormal(local, halfSize, r);
-
-            float2 pxStep = 1.0 / max(srcSize, float2(1.0, 1.0));
-            float2 basePx = srcOffset + px;
-            float2 refractDir = -n;
-            float2 shift = refractDir * (curve * refractionPx);
-
-            // Chromatic dispersion splits R/G/B along the surface normal near curved edges.
-            float2 dispVec = refractDir * (curve * dispersionPx);
-            float2 uvR = (basePx + shift - dispVec) * pxStep;
-            float2 uvG = (basePx + shift) * pxStep;
-            float2 uvB = (basePx + shift + dispVec) * pxStep;
-
-            float colR = sampleOptical(uvR, pxStep, blurSigma).r;
-            float colG = sampleOptical(uvG, pxStep, blurSigma).g;
-            float colB = sampleOptical(uvB, pxStep, blurSigma).b;
-            float3 rgb = float3(colR, colG, colB);
-
-            // Subtle Rec.709 saturation boost for clear glass brilliance.
-            float lum = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-            rgb = saturate(lerp(float3(lum, lum, lum), rgb, saturation));
-
-            // Light material tint blend (keeps backdrop crisp inside).
-            rgb = lerp(rgb, tintColor, tintOpacity);
-
-            // Fresnel specular rim and directional light/meniscus depth.
-            float2 lDir = normalize((lightPos - 0.5) * float2(1.2, 1.0) - float2(0.25, 0.35));
-            float keyAlign = saturate(dot(n, lDir) * 0.5 + 0.5);
-            float oppAlign = saturate(dot(n, -lDir) * 0.5 + 0.5);
-            float outerRim = saturate(1.0 - distIn / 2.2);
-            float innerBevel = saturate(1.0 - abs(distIn - 3.5) / 2.5);
-            float meniscus = saturate(1.0 - abs(distIn - 6.5) / 5.0);
-
-            float highlight = (outerRim * lerp(0.18, 0.95, keyAlign) + innerBevel * 0.30 * keyAlign) * specularStrength;
-            float shade = meniscus * 0.16 * oppAlign * specularStrength;
-            rgb = saturate(rgb + highlight.xxx - shade.xxx);
-
+            float2 px=pos.xy; // SV_POSITION uses upper-left pixel centres.
+            float2 b=outSize*.5, p=px-b;
+            float r=min(cornerRadius,min(b.x,b.y));
+            float2 q=abs(p)-b+r;
+            float d=sdRoundedBox(p,b,r);
+            float alpha=saturate(.5-d);
+            if(alpha<=.001) return 0;
+            float2 g=(q.x>0 || q.y>0)?max(q,0.0):(q.x>q.y?float2(1,0):float2(0,1));
+            float2 n=sign(p)*(g/max(length(g),.001));
+            // Android bottom dock: 1.03x zoom, 42% bevel, 2.1 power, RGB separation and cool lift.
+            float bevel=max(.001,min(min(outSize.x,outSize.y)*.42,max(r*1.15,minBevelPx)));
+            if(r>0.001)bevel=min(bevel,r); // taper the entire band before the curvature centre
+            float t=saturate(1.0+d/bevel);
+            // Bound the slope of the outside colour channel on shallow overlays. A stripe
+            // must never reverse direction near an edge at maximum intensity/high DPI.
+            float total=refractionPx+dispersionPx;
+            float zoom=1.0+.03*fade;
+            // Keep the Android curve until its slope would fold an edge.
+            // Continue tangent to that curve rather than reducing the whole lens:
+            // on narrow capsules this retains substantially more curved glass depth.
+            float slopeLimit=bevel*.92/zoom;
+            float transition=pow(saturate(slopeLimit/max(total*2.1,.001)),1.0/1.1);
+            float curve=t<=transition?pow(t,2.1):pow(transition,2.1)+
+                (t-transition)*slopeLimit/max(total,.001);
+            float2 centre=b+p/zoom-n*(curve*refractionPx), split=n*(curve*dispersionPx);
+            float3 rgb=t<=.001 ? soft(centre) : float3(soft(centre-split).r,soft(centre).g,soft(centre+split).b);
+            float lum=dot(rgb,float3(.2126,.7152,.0722));
+            rgb=saturate(lerp(lum.xxx,rgb,saturation));
+            rgb=saturate(rgb+float3(.06,.08,.10)*t*t*t*fade);
             return float4(rgb * alpha, alpha);
         }
         """;
 
-    const string LuminancePsHlsl = """
+    const string LuminancePsHlsl = OrientedUvHlsl + """
         Texture2D bgTex : register(t0);
         SamplerState bgSamp : register(s0);
         cbuffer LumParams : register(b0) {
             float2 srcSize;
             float2 srcOffset;
             float2 regionSize;
-            float2 pad;
+            float rotation; float pad;
         };
         float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
             float2 basePx = srcOffset + uv * regionSize;
-            float2 step = 1.0 / max(srcSize, float2(1.0, 1.0));
             float3 sum = 0;
             [unroll] for (int dy = -1; dy <= 1; dy++) {
                 [unroll] for (int dx = -1; dx <= 1; dx++) {
-                    sum += bgTex.Sample(bgSamp, (basePx + float2(dx, dy) * (regionSize * float2(0.03, 0.12))) * step).rgb;
+                    sum += bgTex.Sample(bgSamp, uprightUv(basePx + float2(dx, dy) * (regionSize * float2(0.03, 0.12)), srcSize, rotation)).rgb;
                 }
             }
             return float4(sum / 9.0, 1.0);
@@ -163,20 +162,28 @@ internal sealed class LiquidRefractionEngine : IDisposable
     {
         public float OutW, OutH, SrcW, SrcH;
         public float SrcOffX, SrcOffY, CornerRadius, BlurSigma;
-        public float RefractionPx, DispersionPx, RimBandPx, Saturation;
-        public float SpecularStrength, TintOpacity, LightX, LightY;
-        public float TintR, TintG, TintB, Pad0;
+        public float RefractionPx, DispersionPx, MinBevelPx, Saturation;
+        public float Rotation, Fade, Pad1, Pad2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BlurConstants
+    {
+        public float InW,InH,OutW,OutH,OffsetX,OffsetY,Rotation,PairCount;
+        public float AxisX,AxisY,CenterWeight,Pad;
+        [MarshalAs(UnmanagedType.ByValArray,SizeConst=16)]
+        public Vector4[] Pairs;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     struct LumConstants
     {
         public float SrcW, SrcH, SrcOffX, SrcOffY;
-        public float RegionW, RegionH, Pad0, Pad1;
+        public float RegionW, RegionH, Rotation, Pad1;
     }
 
     static readonly object ShaderLock = new();
-    static byte[]? vsBytecode, psBytecode, lumPsBytecode;
+    static byte[]? vsBytecode, psBytecode, lumPsBytecode,blurPsBytecode,comparePsBytecode;
     static string? shaderCompileError;
     static bool shadersCompiled;
 
@@ -202,16 +209,38 @@ internal sealed class LiquidRefractionEngine : IDisposable
             if (psErr != null) { shaderCompileError = psErr; return; }
             lumPsBytecode = CompileShader(LuminancePsHlsl, "main", "ps_4_0", out var lumErr);
             if (lumErr != null) { shaderCompileError = lumErr; return; }
+            blurPsBytecode=CompileShader(BlurPsHlsl,"main","ps_4_0",out var blurErr);
+            if(blurErr!=null){shaderCompileError=blurErr;return;}
+            comparePsBytecode=CompileShader(ComparePsHlsl,"main","ps_4_0",out var compareErr);
+            if(compareErr!=null){shaderCompileError=compareErr;return;}
             shaderCompileError = null;
         }
     }
 
     nint device, context, vs, ps, lumPs, sampler, cbParams, cbLum;
     nint swapChain, swapChainRtv;
-    nint bgTex, bgSrv;
+    nint bgTex, bgSrv, candidateTex,candidateSrv,compareTex,compareRtv,compareQuery;
+    nint blurPs,comparePs,cbBlur,blurHTex,blurHSrv,blurHRtv,blurVTex,blurVSrv,blurVRtv;
+    int blurW,blurH;
+    float kernelSigma=-1,centerWeight;
+    int pairCount;
+    readonly Vector4[] kernelPairs=new Vector4[16];
+    bool comparisonPending,candidateProtected,sceneProtected;
+    long sceneGeneration;
+    (long Generation,int W,int H,int X,int Y,int CropLeft,int CropTop,float Radius,float Dpi,LiquidRefractionParameters Parameters,double Fade)? lastPresented;
+    long lastProbeTick;
+    bool luminancePending,luminancePendingProtected;
+    (int Left,int Top,int Right,int Bottom)? luminanceCrop;
+    OverlayAppearance? luminanceAppearance;
+    internal bool FrameMatchesPlacement {get;private set;}
+    internal long UniqueFrames {get;private set;}
+    internal long LuminanceGeneration {get;private set;}
+
     nint lumTex, lumRtv, lumStaging;
     nint duplication, dupMonitor;
     NativeRect dupBounds;
+    int dupRotation=1;
+    (int Left,int Top,int Right,int Bottom)? capturedCrop;
     int bgW, bgH;
     int swapW, swapH;
     uint bgFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -249,6 +278,12 @@ internal sealed class LiquidRefractionEngine : IDisposable
             CheckHr(DeviceCreateVertexShader(device, vsBytecode!, out vs), "CreateVertexShader");
             CheckHr(DeviceCreatePixelShader(device, psBytecode!, out ps), "CreatePixelShader");
             CheckHr(DeviceCreatePixelShader(device, lumPsBytecode!, out lumPs), "CreatePixelShader(Lum)");
+            CheckHr(DeviceCreatePixelShader(device,blurPsBytecode!,out blurPs),"CreatePixelShader(Blur)");
+            CheckHr(DeviceCreatePixelShader(device,comparePsBytecode!,out comparePs),"CreatePixelShader(Compare)");
+            CheckHr(DeviceCreateOcclusionQuery(device,out compareQuery),"CreateQuery(Compare)");
+            var blurCbDesc=new BufferDesc{ByteWidth=(uint)Marshal.SizeOf<BlurConstants>(),
+                Usage=D3D11_USAGE_DEFAULT,BindFlags=D3D11_BIND_CONSTANT_BUFFER};
+            CheckHr(DeviceCreateBuffer(device,ref blurCbDesc,out cbBlur),"CreateBuffer(Blur)");
 
             var sampDesc = new SamplerDesc
             {
@@ -356,6 +391,7 @@ internal sealed class LiquidRefractionEngine : IDisposable
             }
             else
             {
+                ContextOmSetRenderTarget(context,0);
                 SafeRelease(ref swapChainRtv);
                 CheckHr(DxgiSwapChainResizeBuffers(swapChain, 2, (uint)width, (uint)height, DXGI_FORMAT_B8G8R8A8_UNORM, 0),
                     "ResizeBuffers");
@@ -369,6 +405,7 @@ internal sealed class LiquidRefractionEngine : IDisposable
             finally { SafeRelease(ref backBuffer); }
             swapW = width;
             swapH = height;
+            lastPresented=null;FrameMatchesPlacement=false;
             return true;
         }
         catch (Exception ex)
@@ -388,8 +425,7 @@ internal sealed class LiquidRefractionEngine : IDisposable
         int winWidth,
         int winHeight,
         float cornerRadiusPx,
-        float lightX,
-        float lightY,
+        float dpiScale,
         OverlayAppearance appearance,
         bool computeLuminance,
         out LiquidRefractionFallbackReason fallbackReason)
@@ -405,117 +441,162 @@ internal sealed class LiquidRefractionEngine : IDisposable
         if (!EnsureDuplication(monitor, out fallbackReason))
             return false;
 
-        int srcLeft = Math.Max(dupBounds.Left, winLeft - CaptureMarginPx);
-        int srcTop = Math.Max(dupBounds.Top, winTop - CaptureMarginPx);
-        int srcRight = Math.Min(dupBounds.Right, winLeft + winWidth + CaptureMarginPx);
-        int srcBottom = Math.Min(dupBounds.Bottom, winTop + winHeight + CaptureMarginPx);
-        int cropW = Math.Max(1, srcRight - srcLeft);
-        int cropH = Math.Max(1, srcBottom - srcTop);
-        int offX = winLeft - srcLeft;
-        int offY = winTop - srcTop;
-
-        nint resource = 0;
-        nint tex = 0;
-        bool frameAcquired = false;
-        bool protectedMaskedOut = false;
+        int margin=(int)Math.Ceiling(CaptureMarginPx*dpiScale);
+        int srcLeft=Math.Max(dupBounds.Left,winLeft-margin),srcTop=Math.Max(dupBounds.Top,winTop-margin);
+        int srcRight=Math.Min(dupBounds.Right,winLeft+winWidth+margin),srcBottom=Math.Min(dupBounds.Bottom,winTop+winHeight+margin);
+        var requestedCrop=(srcLeft,srcTop,srcRight,srcBottom);
+        FrameMatchesPlacement=false;
         try
         {
-            int hr = DxgiDupAcquireNextFrame(duplication, 0, out var info, out resource);
-            if (hr == DXGI_ERROR_WAIT_TIMEOUT)
+            // Poll the previous asynchronous GPU comparison before acquiring the next
+            // DXGI frame; a static scene never re-presents just because our own HWND drew.
+            CompleteComparison();
+            if(!comparisonPending)
             {
-                if (!hasCapturedFrame)
+                nint resource=0,tex=0;
+                bool acquired=false;
+                try
                 {
-                    // First frame not ready yet — wait for next tick without reporting an error.
-                    return true;
+                    int hr=DxgiDupAcquireNextFrame(duplication,0,out var info,out resource);
+                    if(hr!=DXGI_ERROR_WAIT_TIMEOUT)
+                    {
+                        if(hr<0)
+                        {
+                            LastError=$"AcquireNextFrame 0x{hr:X8}";ReleaseDuplication();
+                            fallbackReason=hr is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET
+                                ? LiquidRefractionFallbackReason.DeviceLost:LiquidRefractionFallbackReason.CaptureUnavailable;
+                            return false;
+                        }
+                        acquired=true;
+                        // Cursor-only metadata does not change any glass source pixel.
+                        if(!hasCapturedFrame || capturedCrop!=requestedCrop || info.LastPresentTime!=0)
+                        {
+                            CheckHr(QueryInterface(resource,IID_ID3D11Texture2D,out tex),"QI(DesktopTex2D)");
+                            Texture2DGetDesc(tex,out var desc);
+                            var crop=RawCrop(srcLeft-dupBounds.Left,srcTop-dupBounds.Top,srcRight-dupBounds.Left,
+                                srcBottom-dupBounds.Top,(int)desc.Width,(int)desc.Height,dupRotation);
+                            if(crop.Left<0 || crop.Top<0 || crop.Right>desc.Width || crop.Bottom>desc.Height
+                                || crop.Right<=crop.Left || crop.Bottom<=crop.Top)
+                            {
+                                LastError="Invalid desktop capture crop";fallbackReason=LiquidRefractionFallbackReason.CaptureUnavailable;
+                                return false;
+                            }
+                            EnsureBgTexture(crop.Right-crop.Left,crop.Bottom-crop.Top,desc.Format);
+                            var box=new Box{Left=(uint)crop.Left,Top=(uint)crop.Top,Right=(uint)crop.Right,
+                                Bottom=(uint)crop.Bottom,Front=0,Back=1};
+                            ContextPsSetTwoShaderResources(context,0,0);
+                            if(!hasCapturedFrame || capturedCrop!=requestedCrop)
+                            {
+                                ContextCopySubresourceRegion(context,bgTex,0,0,tex,ref box);
+                                capturedCrop=requestedCrop;hasCapturedFrame=true;
+                                sceneProtected=info.ProtectedContentMaskedOut!=0;
+                                sceneGeneration++;UniqueFrames++;
+                            }
+                            else
+                            {
+                                ContextCopySubresourceRegion(context,candidateTex,0,0,tex,ref box);
+                                candidateProtected=info.ProtectedContentMaskedOut!=0;
+                                BeginComparison();
+                            }
+                            CapturedFrames++;
+                        }
+                    }
+                }
+                finally
+                {
+                    SafeRelease(ref tex);SafeRelease(ref resource);
+                    if(acquired && duplication!=0)DxgiDupReleaseFrame(duplication);
                 }
             }
-            else if (hr < 0)
-            {
-                LastError = $"AcquireNextFrame 0x{hr:X8}";
-                ReleaseDuplication();
-                fallbackReason = hr is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET
-                    ? LiquidRefractionFallbackReason.DeviceLost
-                    : LiquidRefractionFallbackReason.CaptureUnavailable;
-                return false;
-            }
-            else
-            {
-                frameAcquired = true;
-                // DXGI sets ProtectedContentMaskedOut for both real DRM blackout and our own
-                // WDA_EXCLUDEFROMCAPTURE window; verify below whether the sampled crop is blacked out.
-                protectedMaskedOut = info.ProtectedContentMaskedOut != 0;
-                CheckHr(QueryInterface(resource, IID_ID3D11Texture2D, out tex), "QI(DesktopTex2D)");
-                Texture2DGetDesc(tex, out var desc);
-                EnsureBgTexture(cropW, cropH, desc.Format);
 
-                var box = new Box
+            if(!hasCapturedFrame || bgSrv==0 || capturedCrop is not {} cc)return true;
+            // A cached generation can follow a drag within the margin. Never stretch an
+            // old crop onto a moved window, and never show regions outside the captured monitor.
+            if(winLeft<cc.Left || winTop<cc.Top || winLeft+winWidth>cc.Right || winTop+winHeight>cc.Bottom)
+                return true;
+            int offX=winLeft-cc.Left,offY=winTop-cc.Top;
+            var key=(sceneGeneration,winWidth,winHeight,offX,offY,cc.Left,cc.Top,cornerRadiusPx,dpiScale,
+                LiquidRefractionPolicy.ComputeParameters(appearance),appearance.BackgroundEffectOpacity());
+            var now=Environment.TickCount64;
+            if(luminancePending && TryReadLuminanceProbe(out var summary,out bool black))
+            {
+                bool relevant=luminanceCrop==capturedCrop;
+                if(relevant && luminancePendingProtected && black)
                 {
-                    Left = (uint)Math.Clamp(srcLeft - dupBounds.Left, 0, (int)desc.Width - 1),
-                    Top = (uint)Math.Clamp(srcTop - dupBounds.Top, 0, (int)desc.Height - 1),
-                    Front = 0,
-                    Right = (uint)Math.Clamp(srcRight - dupBounds.Left, 1, (int)desc.Width),
-                    Bottom = (uint)Math.Clamp(srcBottom - dupBounds.Top, 1, (int)desc.Height),
-                    Back = 1
-                };
-                if (box.Right > box.Left && box.Bottom > box.Top)
-                {
-                    ContextCopySubresourceRegion(context, bgTex, 0, 0, tex, ref box);
-                    hasCapturedFrame = true;
-                    CapturedFrames++;
+                    LastError="ProtectedContentBlackFrame";
+                    fallbackReason=LiquidRefractionFallbackReason.DrmBlackFrame;return false;
                 }
+                if(relevant){LatestLuminance=summary;LuminanceGeneration++;}
             }
-        }
-        catch (Exception ex)
-        {
-            LastError = ex.Message;
-            ReleaseDuplication();
-            fallbackReason = ex.HResult is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET
-                ? LiquidRefractionFallbackReason.DeviceLost
-                : LiquidRefractionFallbackReason.CaptureUnavailable;
-            return false;
-        }
-        finally
-        {
-            SafeRelease(ref tex);
-            SafeRelease(ref resource);
-            if (frameAcquired && duplication != 0) DxgiDupReleaseFrame(duplication);
-        }
-
-        if (!hasCapturedFrame || bgSrv == 0) return true;
-
-        try
-        {
-            if (protectedMaskedOut || computeLuminance)
+            if(!luminancePending && (computeLuminance || sceneProtected) &&
+                (LatestLuminance is null || now-lastProbeTick>=350 || luminanceCrop!=capturedCrop))
             {
-                var lum = ComputeRegionLuminanceGpu(bgSrv, bgW, bgH, offX, offY, winWidth, winHeight, appearance, out bool allBlack);
-                if (protectedMaskedOut && allBlack)
-                {
-                    LastError = "ProtectedContentBlackFrame";
-                    fallbackReason = LiquidRefractionFallbackReason.DrmBlackFrame;
-                    return false;
-                }
-                LatestLuminance = lum;
+                BeginLuminanceProbe(bgSrv,bgW,bgH,offX,offY,winWidth,winHeight,appearance,dupRotation);
+                luminancePending=true;luminancePendingProtected=sceneProtected;luminanceCrop=capturedCrop;
+                luminanceAppearance=appearance;lastProbeTick=now;
+                ContextFlush(context);
             }
-            RenderInternal(swapChainRtv, swapW, swapH, bgSrv, bgW, bgH, offX, offY, cornerRadiusPx, lightX, lightY, appearance);
-            int presentHr = DxgiSwapChainPresent(swapChain, 0, 0);
-            if (presentHr < 0)
+            // Protected content (including WDA exclusion) is not shown until a first
+            // non-black sample is back. Afterwards probes are non-blocking and throttled.
+            if(sceneProtected && LatestLuminance is null)return true;
+            if(lastPresented==key)
             {
-                LastError = $"Present 0x{presentHr:X8}";
-                fallbackReason = presentHr is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET
-                    ? LiquidRefractionFallbackReason.DeviceLost
-                    : LiquidRefractionFallbackReason.RenderError;
-                return false;
+                FrameMatchesPlacement=true;return true;
             }
-            RenderedFrames++;
-            LastError = null;
+            RenderInternal(swapChainRtv,swapW,swapH,bgSrv,bgW,bgH,offX,offY,cornerRadiusPx,dpiScale,dupRotation,appearance);
+            int presentHr=DxgiSwapChainPresent(swapChain,0,DXGI_PRESENT_DO_NOT_WAIT);
+            if(presentHr==DXGI_ERROR_WAS_STILL_DRAWING)
+            {
+                // Keep the previous valid presentation while DWM catches up. Retry only
+                // the latest generation; never block the WPF dispatcher waiting for it.
+                FrameMatchesPlacement=lastPresented is {} previous &&
+                    previous.W==winWidth && previous.H==winHeight && previous.X==offX && previous.Y==offY &&
+                    previous.CropLeft==cc.Left && previous.CropTop==cc.Top;
+                return true;
+            }
+            if(presentHr<0)
+            {
+                LastError=$"Present 0x{presentHr:X8}";
+                fallbackReason=presentHr is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET
+                    ? LiquidRefractionFallbackReason.DeviceLost:LiquidRefractionFallbackReason.RenderError;return false;
+            }
+            RenderedFrames++;lastPresented=key;FrameMatchesPlacement=true;LastError=null;
             return true;
         }
-        catch (Exception ex)
+        catch(Exception ex)
         {
-            LastError = ex.Message;
-            fallbackReason = LiquidRefractionFallbackReason.RenderError;
+            LastError=ex.Message;ReleaseDuplication();
+            fallbackReason=ex.HResult is DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET
+                ? LiquidRefractionFallbackReason.DeviceLost:LiquidRefractionFallbackReason.RenderError;
             return false;
         }
+    }
+
+    void BeginComparison()
+    {
+        if(compareQuery==0)CheckHr(DeviceCreateOcclusionQuery(device,out compareQuery),"CreateQuery(Compare)");
+        PreparePass(compareRtv,bgW,bgH,comparePs);
+        ContextPsSetTwoShaderResources(context,bgSrv,candidateSrv);
+        ContextBeginQuery(context,compareQuery);
+        ContextDraw(context,3);
+        ContextEndQuery(context,compareQuery);
+        ContextPsSetTwoShaderResources(context,0,0);
+        comparisonPending=true;
+        ContextFlush(context); // submit the asynchronous query even on an idle desktop
+    }
+
+    void CompleteComparison()
+    {
+        if(!comparisonPending)return;
+        int hr=ContextReadOcclusionQuery(context,compareQuery,out var changed);
+        if(hr==1)return; // S_FALSE means the GPU is still working; never wait.
+        CheckHr(hr,"ReadCropComparison");
+        comparisonPending=false;
+        sceneProtected=candidateProtected;
+        if(changed==0)return;
+        (bgTex,candidateTex)=(candidateTex,bgTex);
+        (bgSrv,candidateSrv)=(candidateSrv,bgSrv);
+        sceneGeneration++;UniqueFrames++;
     }
 
     internal byte[] RenderOffscreenBgra(
@@ -527,8 +608,8 @@ internal sealed class LiquidRefractionEngine : IDisposable
         int offsetX,
         int offsetY,
         float cornerRadiusPx,
-        float lightX,
-        float lightY,
+        float dpiScale,
+        int rotation,
         OverlayAppearance appearance,
         out RegionLuminanceSummary luminance)
     {
@@ -572,8 +653,8 @@ internal sealed class LiquidRefractionEngine : IDisposable
             stageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             CheckHr(DeviceCreateTexture2D(device, ref stageDesc, 0, out staging), "CreateStaging");
 
-            RenderInternal(rtView, outWidth, outHeight, srcSrv, srcWidth, srcHeight, offsetX, offsetY, cornerRadiusPx, lightX, lightY, appearance);
-            luminance = ComputeRegionLuminanceGpu(srcSrv, srcWidth, srcHeight, offsetX, offsetY, outWidth, outHeight, appearance, out _);
+            RenderInternal(rtView, outWidth, outHeight, srcSrv, srcWidth, srcHeight, offsetX, offsetY, cornerRadiusPx, dpiScale, rotation, appearance);
+            luminance = ComputeRegionLuminanceGpu(srcSrv, srcWidth, srcHeight, offsetX, offsetY, outWidth, outHeight, appearance, rotation, out _);
 
             ContextCopyResource(context, staging, rtTex);
             CheckHr(ContextMap(context, staging, D3D11_MAP_READ, out var mapped), "Map(Offscreen)");
@@ -607,12 +688,12 @@ internal sealed class LiquidRefractionEngine : IDisposable
         int offX,
         int offY,
         float cornerRadiusPx,
-        float lightX,
-        float lightY,
+        float dpiScale,
+        int rotation,
         OverlayAppearance appearance)
     {
         var p = LiquidRefractionPolicy.ComputeParameters(appearance);
-        var tint = OverlaySurface.ColorOf(appearance.Background);
+        float fade=(float)appearance.BackgroundEffectOpacity();
         var constants = new RefractionConstants
         {
             OutW = outW,
@@ -622,31 +703,82 @@ internal sealed class LiquidRefractionEngine : IDisposable
             SrcOffX = offX,
             SrcOffY = offY,
             CornerRadius = cornerRadiusPx,
-            BlurSigma = p.BlurSigmaPx,
-            RefractionPx = p.RefractionStrengthPx,
-            DispersionPx = p.DispersionPx,
-            RimBandPx = p.RimBandPx,
-            Saturation = p.Saturation,
-            SpecularStrength = p.SpecularStrength,
-            TintOpacity = p.TintOpacity,
-            LightX = lightX,
-            LightY = lightY,
-            TintR = tint.R / 255f,
-            TintG = tint.G / 255f,
-            TintB = tint.B / 255f
+            BlurSigma=LiquidRefractionPolicy.AndroidBlurSigmaPx(p.BlurRadiusDip*dpiScale)*fade,
+            RefractionPx=p.RefractionStrengthPx*dpiScale*fade,
+            DispersionPx=p.DispersionPx*dpiScale*fade,
+            MinBevelPx=p.RimBandPx*dpiScale,
+            Saturation=1+(p.Saturation-1)*fade,
+            Rotation=rotation,Fade=fade
         };
-        ContextUpdateConstantBuffer(context, cbParams, ref constants);
-        ContextOmSetRenderTarget(context, rtv);
-        ContextClearRtv(context, rtv, 0, 0, 0, 0);
-        ContextRsSetViewport(context, outW, outH);
-        ContextIaSetInputLayout(context, 0);
-        ContextIaSetTopology(context, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ContextVsSetShader(context, vs);
-        ContextPsSetShader(context, ps);
-        ContextPsSetConstantBuffer(context, cbParams);
-        ContextPsSetSamplers(context, sampler);
-        ContextPsSetShaderResources(context, srv);
-        ContextDraw(context, 3);
+        EnsureBlurTargets(outW,outH);
+        EnsureGaussianKernel(constants.BlurSigma);
+        var blur=new BlurConstants{InW=srcW,InH=srcH,OutW=outW,OutH=outH,
+            OffsetX=offX,OffsetY=offY,Rotation=rotation,PairCount=pairCount,
+            AxisX=1,CenterWeight=centerWeight,Pairs=kernelPairs};
+        BlurPass(blurHRtv,srv,ref blur);
+        blur.InW=outW;blur.InH=outH;blur.OffsetX=blur.OffsetY=0;blur.Rotation=1;blur.AxisX=0;blur.AxisY=1;
+        BlurPass(blurVRtv,blurHSrv,ref blur);
+        PreparePass(rtv,outW,outH,ps);
+        ContextUpdateConstantBuffer(context,cbParams,ref constants);
+        ContextPsSetConstantBuffer(context,cbParams);
+        ContextPsSetShaderResources(context,blurVSrv);
+        ContextDraw(context,3);
+        ContextPsSetTwoShaderResources(context,0,0);
+    }
+
+    void PreparePass(nint rtv,int width,int height,nint shader)
+    {
+        ContextPsSetTwoShaderResources(context,0,0);
+        ContextOmSetRenderTarget(context,rtv);
+        ContextRsSetViewport(context,width,height);
+        ContextIaSetInputLayout(context,0);
+        ContextIaSetTopology(context,D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ContextVsSetShader(context,vs);ContextPsSetShader(context,shader);
+        ContextPsSetSamplers(context,sampler);
+    }
+    void BlurPass(nint rtv,nint srv,ref BlurConstants blur)
+    {
+        PreparePass(rtv,(int)blur.OutW,(int)blur.OutH,blurPs);
+        ContextUpdateConstantBuffer(context,cbBlur,ref blur);
+        ContextPsSetConstantBuffer(context,cbBlur);
+        ContextPsSetShaderResources(context,srv);
+        ContextDraw(context,3);
+        ContextPsSetTwoShaderResources(context,0,0);
+    }
+    void EnsureGaussianKernel(float sigma)
+    {
+        if(kernelSigma==sigma)return;
+        kernelSigma=sigma;
+        pairCount=0;centerWeight=1;
+        if(sigma<.15f)return;
+        int radius=Math.Clamp((int)Math.Ceiling(3*sigma),1,32);
+        var weights=new float[radius+1];
+        weights[0]=1;float total=1;
+        for(int i=1;i<=radius;i++){weights[i]=MathF.Exp(-i*i/(2*sigma*sigma));total+=2*weights[i];}
+        centerWeight=1/total;pairCount=0;
+        Array.Clear(kernelPairs);
+        for(int i=1;i<=radius;i+=2)
+        {
+            float a=weights[i],b=i<radius?weights[i+1]:0,weight=a+b;
+            if(weight>1e-10f)kernelPairs[pairCount++]=new Vector4(i+b/weight,weight/total,0,0);
+        }
+    }
+    void EnsureBlurTargets(int w,int h)
+    {
+        if(blurHTex!=0 && blurW==w && blurH==h)return;
+        ContextOmSetRenderTarget(context,0);
+        SafeRelease(ref blurHRtv);SafeRelease(ref blurHSrv);SafeRelease(ref blurHTex);
+        SafeRelease(ref blurVRtv);SafeRelease(ref blurVSrv);SafeRelease(ref blurVTex);
+        var desc=new Texture2DDesc{Width=(uint)w,Height=(uint)h,MipLevels=1,ArraySize=1,
+            Format=DXGI_FORMAT_B8G8R8A8_UNORM,SampleDesc=new(){Count=1},
+            Usage=D3D11_USAGE_DEFAULT,BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET};
+        CheckHr(DeviceCreateTexture2D(device,ref desc,0,out blurHTex),"CreateTexture2D(BlurH)");
+        CheckHr(DeviceCreateSrv(device,blurHTex,out blurHSrv),"CreateSrv(BlurH)");
+        CheckHr(DeviceCreateRtv(device,blurHTex,out blurHRtv),"CreateRtv(BlurH)");
+        CheckHr(DeviceCreateTexture2D(device,ref desc,0,out blurVTex),"CreateTexture2D(BlurV)");
+        CheckHr(DeviceCreateSrv(device,blurVTex,out blurVSrv),"CreateSrv(BlurV)");
+        CheckHr(DeviceCreateRtv(device,blurVTex,out blurVRtv),"CreateRtv(BlurV)");
+        blurW=w;blurH=h;
     }
 
     RegionLuminanceSummary ComputeRegionLuminanceGpu(
@@ -658,9 +790,16 @@ internal sealed class LiquidRefractionEngine : IDisposable
         int regionW,
         int regionH,
         OverlayAppearance appearance,
+        int rotation,
         out bool allBlack)
     {
-        allBlack = false;
+        BeginLuminanceProbe(srv,srcW,srcH,offX,offY,regionW,regionH,appearance,rotation);
+        return ReadLuminance(appearance,0,out allBlack)??new(0.5,0.5,0.5,0.5,0);
+    }
+
+    void BeginLuminanceProbe(nint srv,int srcW,int srcH,int offX,int offY,int regionW,int regionH,
+        OverlayAppearance appearance,int rotation)
+    {
         var lumConst = new LumConstants
         {
             SrcW = srcW,
@@ -668,7 +807,8 @@ internal sealed class LiquidRefractionEngine : IDisposable
             SrcOffX = offX,
             SrcOffY = offY,
             RegionW = Math.Max(1, regionW),
-            RegionH = Math.Max(1, regionH)
+            RegionH = Math.Max(1, regionH),
+            Rotation = rotation
         };
         ContextUpdateConstantBuffer(context, cbLum, ref lumConst);
         ContextOmSetRenderTarget(context, lumRtv);
@@ -682,9 +822,22 @@ internal sealed class LiquidRefractionEngine : IDisposable
         ContextPsSetShaderResources(context, srv);
         ContextDraw(context, 3);
 
-        ContextCopyResource(context, lumStaging, lumTex);
-        int hr = ContextMap(context, lumStaging, D3D11_MAP_READ, out var mapped);
-        if (hr < 0) return new(0.5, 0.5, 0.5, 0.5, 0);
+        ContextCopyResource(context,lumStaging,lumTex);
+        ContextPsSetTwoShaderResources(context,0,0);
+    }
+    bool TryReadLuminanceProbe(out RegionLuminanceSummary summary,out bool allBlack)
+    {
+        var result=ReadLuminance(luminanceAppearance!,D3D11_MAP_FLAG_DO_NOT_WAIT,out allBlack);
+        summary=result??new(.5,.5,.5,.5,0);
+        if(result is null)return false;
+        luminancePending=false;return true;
+    }
+    RegionLuminanceSummary? ReadLuminance(OverlayAppearance appearance,uint flags,out bool allBlack)
+    {
+        allBlack=false;
+        int hr=ContextMap(context,lumStaging,D3D11_MAP_READ,out var mapped,flags);
+        if(hr==DXGI_ERROR_WAS_STILL_DRAWING)return null;
+        CheckHr(hr,"Map(Luminance)");
         try
         {
             var pixels = new byte[LumWidth * LumHeight * 4];
@@ -736,7 +889,9 @@ internal sealed class LiquidRefractionEngine : IDisposable
                     }
                     dupMonitor = desc.Monitor;
                     dupBounds = desc.DesktopCoordinates;
-                    hasCapturedFrame = false;
+                    dupRotation = desc.Rotation;
+                    capturedCrop = null;
+                    hasCapturedFrame = false;LatestLuminance=null;lastPresented=null;FrameMatchesPlacement=false;
                     return true;
                 }
                 finally
@@ -762,11 +917,17 @@ internal sealed class LiquidRefractionEngine : IDisposable
         }
     }
 
+    // Invert the DXGI display rotation for a half-open rectangle. Pixel centres and the
+    // adaptive brightness pass use the same orientation as this source rectangle.
+    internal static (int Left,int Top,int Right,int Bottom) RawCrop(int l,int t,int r,int b,int w,int h,int rotation) =>
+        rotation switch { 2 => (t,h-r,b,h-l), 3 => (w-r,h-b,w-l,h-t), 4 => (w-b,l,w-t,r), _ => (l,t,r,b) };
+
     void EnsureBgTexture(int width, int height, uint format)
     {
         if (bgTex != 0 && bgW == width && bgH == height && bgFormat == format) return;
-        SafeRelease(ref bgSrv);
-        SafeRelease(ref bgTex);
+        ContextPsSetTwoShaderResources(context,0,0);ContextOmSetRenderTarget(context,0);
+        SafeRelease(ref bgSrv);SafeRelease(ref bgTex);
+        SafeRelease(ref candidateSrv);SafeRelease(ref candidateTex);SafeRelease(ref compareRtv);SafeRelease(ref compareTex);
         var desc = new Texture2DDesc
         {
             Width = (uint)width,
@@ -779,7 +940,12 @@ internal sealed class LiquidRefractionEngine : IDisposable
             BindFlags = D3D11_BIND_SHADER_RESOURCE
         };
         CheckHr(DeviceCreateTexture2D(device, ref desc, 0, out bgTex), "CreateTexture2D(Bg)");
-        CheckHr(DeviceCreateSrv(device, bgTex, out bgSrv), "CreateSrv(Bg)");
+        CheckHr(DeviceCreateSrv(device,bgTex,out bgSrv),"CreateSrv(Bg)");
+        CheckHr(DeviceCreateTexture2D(device,ref desc,0,out candidateTex),"CreateTexture2D(Candidate)");
+        CheckHr(DeviceCreateSrv(device,candidateTex,out candidateSrv),"CreateSrv(Candidate)");
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        CheckHr(DeviceCreateTexture2D(device,ref desc,0,out compareTex),"CreateTexture2D(Compare)");
+        CheckHr(DeviceCreateRtv(device,compareTex,out compareRtv),"CreateRtv(Compare)");
         bgW = width;
         bgH = height;
         bgFormat = format;
@@ -790,7 +956,12 @@ internal sealed class LiquidRefractionEngine : IDisposable
     {
         SafeRelease(ref duplication);
         dupMonitor = 0;
-        hasCapturedFrame = false;
+        hasCapturedFrame=false;capturedCrop=null;lastPresented=null;FrameMatchesPlacement=false;LatestLuminance=null;
+        if(comparisonPending){
+            // Releasing a pending query never waits for it. A fresh device query will
+            // be used for the new output; old command-list references retire on GPU.
+            SafeRelease(ref compareQuery);comparisonPending=false;
+        }
     }
 
     static void CheckHr(int hr, string operation)
@@ -803,6 +974,11 @@ internal sealed class LiquidRefractionEngine : IDisposable
         ReleaseDuplication();
         SafeRelease(ref bgSrv);
         SafeRelease(ref bgTex);
+        SafeRelease(ref candidateSrv);SafeRelease(ref candidateTex);
+        SafeRelease(ref compareRtv);SafeRelease(ref compareTex);SafeRelease(ref compareQuery);
+        SafeRelease(ref blurHRtv);SafeRelease(ref blurHSrv);SafeRelease(ref blurHTex);
+        SafeRelease(ref blurVRtv);SafeRelease(ref blurVSrv);SafeRelease(ref blurVTex);
+        SafeRelease(ref cbBlur);SafeRelease(ref blurPs);SafeRelease(ref comparePs);
         SafeRelease(ref swapChainRtv);
         SafeRelease(ref swapChain);
         SafeRelease(ref lumStaging);

@@ -37,10 +37,10 @@
 
 默认关闭（显式开关：「悬浮歌词外观 → 背景与布局 → 液态光学折射（实验性）」，仅在液态玻璃材质且开启系统背景模糊、非完全透明时可用）。
 
-- **隐私与捕获边界**：启用后通过 `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` 将悬浮窗及背景层排除出系统捕获，防止自捕获反馈环；仅使用 DXGI Desktop Duplication 在本地 GPU 显存内通过 `CopySubresourceRegion` 截取窗口外扩 32px 的区域进行实时渲染，**不保存图片、不落盘、不上传任何画面**。关闭开关或回退时立即恢复 `WDA_NONE` 并释放 D3D11 资源。
-- **光学管线**：通过 D3D11 + DirectComposition SwapChain（`DXGI_ALPHA_MODE_PREMULTIPLIED`）挂载至同一合成视觉层；HLSL `ps_4_0` 着色器基于圆角矩形 SDF 法线计算凸透镜边缘折射（中心清晰保字迹、边缘曲面折射）、RGB 色散、Rec.709 饱和度微提、Fresnel 边缘高光与随指针方向的暗弯月面层次。
-- **分区亮度自适应**：开启「文字随背景明暗调整」时，由 GPU 将背景裁剪纹理下采样至 8×2 并仅回读 64 字节用于左/中/右加权亮度判断，替代外缘 GDI 采样。
-- **自动回退路线一**：因 DXGI 会对含 `WDA_EXCLUDEFROMCAPTURE` 的帧置位 `ProtectedContentMaskedOut`，引擎仅在置位且 GPU 8×2 下采样确认背景区域全黑（真实受保护视频/DRM 黑帧）时触发 `DrmBlackFrame` 回退；并在锁屏/捕获拒绝、设备丢失、高对比度模式、系统透明关闭、非液态材质、透明模式或开关关闭时，零闪烁切回默认系统合成玻璃管线（路线一）。
+- **隐私与捕获边界**：启用后通过 `WDA_EXCLUDEFROMCAPTURE` 同时排除悬浮文字窗和背景层，避免自捕获。仅在本机 GPU 显存内截取周围 32 DIP 的区域；不保存、上传用户画面。关闭或回退释放 D3D 资源并恢复捕获属性。设置编辑器使用原创场景。
+- **光学管线**：复用安卓 `BuildDock → LiquidGlassLensView` 的真实顺序：先计算完整归一化分离高斯模糊（两遍，Clamp边缘），再按 1.03 倍放大、圆角 SDF、2.1 次折射及 RGB 1.45 DIP 色散取样，最后由单独薄玻璃纹理叠加顶缘、描边和下缘。Android 柔化半径为 3.2 DIP，实际 GPU sigma 按 [AOSP RenderEffect JNI](https://android.googlesource.com/platform/frameworks/base/+/7d59d89f035a/libs/hwui/jni/RenderEffect.cpp) 及 [HWUI Blur](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/hwui/utils/Blur.cpp) 换算（sigma = 0.57735 × 物理像素半径 + 0.5）。中心/边缘保留折射，斜率在可能反折时采用切线限制。镜片正常不透明替换其下画面而不叠未折射原图，0–10% 渐隐同时减弱光学位移、柔化、色散，使其平滑趋于原图。Windows 显示器旋转先映射 DXGI 裁剪，再在取样着色器还原方向，歌词保持独立清晰。
+- **帧调度**：GPU 精确比较相邻裁剪 RGB，跳过像素相同的画面；不阻塞地读取比较结果和 8×2 亮度，非阻塞 Present，忙时保留最近有效帧，几何移动时按覆盖范围重用快照或回退。运动时跟随真实 WPF 合成时钟（16ms 定时仅作看门狗），空闲自动解绑合成时钟并降频至 32ms 检查；这不是屏幕实测帧率承诺。Windows 跨窗口 DXGI 采样不同于 Android 同应用的 RenderNode 记录，无法承诺任意设备逐像素一致。
+- **分区亮度自适应与回退**：仅异步回读 8×2 下采样的64字节；亮度自适应开启或 DXGI 通知内容被遮蔽时按约 350ms 节流。遮蔽首帧等待初次采样结果，黑帧切换默认系统玻璃；设备丢失、透明限制、捕获拒绝、材质切换等继续安全回退。未读取保护视频的实际内容。
 
 ## 隐私与验证
 

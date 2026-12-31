@@ -9,7 +9,12 @@ internal sealed class GlassMaterialSurface : FrameworkElement
 {
     OverlayAppearance appearance=new();
     Point light=new(.25,0);
-    bool active,reduceMotion;
+    bool active,reduceMotion,dockFinish;
+    internal void SetDockFinish(bool value)
+    {
+        if(dockFinish==value)return;
+        dockFinish=value;BuildOptics();InvalidateVisual();
+    }
     static readonly Brush grain=CreateGrain();
     Brush? background,highlight;
     Pen? meniscus,rim,innerRim;
@@ -38,6 +43,22 @@ internal sealed class GlassMaterialSurface : FrameworkElement
         {
             case "liquid":
                 double strength=.32+.68*a.GlassIntensity;
+                if(dockFinish)
+                {
+                    // Android LiquidGlassSurfaceDrawable.Dock (real backdrop). Keep tint,
+                    // border and strength configurable rather than painting two materials.
+                    double k=Math.Clamp(a.Opacity/.16,0,4);
+                    background=Frozen(new LinearGradientBrush(ColorWithAlpha(a.Accent,.05*k),
+                        ColorWithAlpha(a.Background,.10*k),new Point(0,0),new Point(.16,1)));
+                    highlight=Frozen(new LinearGradientBrush(ColorWithAlpha("#CBEAFF",.16*strength),
+                        ColorWithAlpha("#CBEAFF",0),90));
+                    meniscus=Frozen(new Pen(Vertical(("#00101822",.66),("#3D050810",1)),1.25));
+                    if(a.Border){
+                        rim=Frozen(new Pen(Gradient(strength,("#E6FFFFFF",0),("#90CBEAFF",.19),("#1FFFFFFF",.61),("#7088C9E8",1)),1.08));
+                        innerRim=Frozen(new Pen(Vertical(("#57CBEAFF",0),("#00CBEAFF",.62)),.75));
+                    }
+                    break;
+                }
                 highlight=Vertical(("#99FFFFFF",0),("#26FFFFFF",.025),("#00FFFFFF",.16),
                     ("#00060E1D",.81),("#18060E1D",1));
                 meniscus=Frozen(new Pen(Vertical(("#00030B1B",.58),("#12030B1B",.85),("#50030B1B",1)),4));
@@ -88,20 +109,28 @@ internal sealed class GlassMaterialSurface : FrameworkElement
         dc.DrawRoundedRectangle(background,null,bounds,radius,radius);
         // Every optical layer must also disappear continuously as the background reaches zero.
         dc.PushOpacity(a.BackgroundEffectOpacity());
-        if(a.Material=="liquid")
+        if(a.Material=="liquid" && !dockFinish)
         {
             // Wide, soft reflection and a neutral meniscus rather than a colored neon glow.
             var reflection=new RadialGradientBrush(Colors.White,Colors.Transparent){Center=new(light.X,-.04),GradientOrigin=new(light.X,-.04),RadiusX=.7,RadiusY=.42,Opacity=(.14+(active?.08:0))*a.GlassIntensity};
             dc.DrawRectangle(reflection,null,bounds);
         }
-        if(highlight is not null)dc.DrawRectangle(highlight,null,bounds);
+        if(dockFinish && a.Material=="liquid" && active && !reduceMotion && a.Animations){
+            var glint=new RadialGradientBrush(Colors.White,Colors.Transparent){Center=new(light.X,0),
+                GradientOrigin=new(light.X,0),RadiusX=.22,RadiusY=.8,Opacity=.1*a.GlassIntensity};
+            dc.DrawRectangle(glint,null,new Rect(0,0,bounds.Width,Math.Min(8,bounds.Height)));
+        }
+        if(highlight is not null){
+            var sheenBounds=dockFinish && a.Material=="liquid" ? new Rect(0,0,bounds.Width,Math.Min(bounds.Height*.36,18)):bounds;
+            dc.DrawRectangle(highlight,null,sheenBounds);
+        }
         if(a.Material=="frost")
         {
             dc.PushOpacity(.22+.22*a.GlassIntensity);dc.DrawRectangle(grain,null,bounds);dc.Pop();
         }
         DrawEdge(meniscus,1.5);
-        DrawEdge(rim,.5);
-        DrawEdge(innerRim,1.7);
+        DrawEdge(rim,dockFinish?.54:.5);
+        DrawEdge(innerRim,dockFinish?1.25:1.7);
         dc.Pop();dc.Pop();
 
         void DrawEdge(Pen? pen,double inset)
@@ -116,6 +145,11 @@ internal sealed class GlassMaterialSurface : FrameworkElement
     {
         resource.Freeze();
         return resource;
+    }
+    static Color ColorWithAlpha(string hex,double alpha)
+    {
+        var c=OverlaySurface.ColorOf(hex);
+        return Color.FromArgb((byte)Math.Round(Math.Clamp(alpha,0,1)*255),c.R,c.G,c.B);
     }
     static SolidColorBrush Solid(string value,double opacity)=>Frozen(new SolidColorBrush(OverlaySurface.ColorOf(value)){Opacity=opacity});
     static LinearGradientBrush Gradient(double opacity,params (string Color,double Position)[] stops)

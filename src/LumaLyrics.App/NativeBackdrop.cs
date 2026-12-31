@@ -12,6 +12,8 @@ internal sealed class NativeBackdrop : IDisposable
     [DllImport("gdi32.dll")] static extern nint CreateRoundRectRgn(int l,int t,int r,int b,int ellipseWidth,int ellipseHeight);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
     readonly Window window;
+    internal event Action<bool>? DockFinishChanged;
+    void OnDockFinish(bool show)=>DockFinishChanged?.Invoke(show);
     DesktopGlassHost? host;
     OverlayAppearance appearance=new();
     bool allowed,disposed,unavailable;
@@ -32,12 +34,14 @@ internal sealed class NativeBackdrop : IDisposable
     internal bool UsingLiquidRefraction=>host?.UsingLiquidRefraction==true;
     internal LiquidRefractionFallbackReason RefractionFallbackReason=>host?.RefractionFallbackReason??LiquidRefractionFallbackReason.Disabled;
     internal string? RefractionError=>host?.RefractionError;
+    internal void SetVerificationFrameTiming(Action<double> sink,Action<long>? presented){if(host is {} h){h.VerificationFrameTiming=sink;h.VerificationPresented=presented;}}
+    internal void FreezeForSyntheticCapture()=>host?.FreezeForSyntheticCapture();
     internal long RefractionCapturedFrames=>host?.RefractionCapturedFrames??0;
+    internal long RefractionUniqueFrames=>host?.RefractionUniqueFrames??0;
     internal long RefractionRenderedFrames=>host?.RefractionRenderedFrames??0;
     internal bool DisplayAffinityApplied=>host?.DisplayAffinityApplied==true;
     internal RegionLuminanceSummary? LatestRegionLuminance=>host?.LatestRegionLuminance;
     internal event Action<RegionLuminanceSummary>? RegionLuminanceUpdated;
-    internal void SetLightPosition(double x,double y)=>host?.SetLightPosition(x,y);
     internal void SimulateRefractionFallback(LiquidRefractionFallbackReason reason)
     {
         host?.SimulateRefractionFallback(reason);
@@ -79,7 +83,7 @@ internal sealed class NativeBackdrop : IDisposable
         if(unavailable || !allowed || !window.IsVisible || NativeWindow.Handle(window)==0){host?.Hide();Accepted=false;return;}
         try
         {
-            if(host is null){host=new(window);host.RegionLuminanceUpdated+=OnRegionLuminance;}
+            if(host is null){host=new(window);host.RegionLuminanceUpdated+=OnRegionLuminance;host.DockFinishChanged+=OnDockFinish;}
             host.Update(appearance);Accepted=host.IsVisible;
             UpdateStatus();
         }

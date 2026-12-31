@@ -2,6 +2,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Media.Animation;
 using System.Windows.Data;
 using System.Windows.Threading;
@@ -16,6 +18,11 @@ public partial class OverlaySurface : UserControl
     FrameworkElement? previewScene;
     VisualBrush? previewBrush;
     Rect previewViewbox;
+    (Rect View,Size Scene,double Dpi,OverlayAppearance Appearance,double? Light)? renderedLens;
+    LiquidRefractionEngine? previewLens;
+    bool previewLensUnavailable;
+    ImageBrush? lensBrush;
+    internal bool PreviewLensActive=>lensBrush is not null && ReferenceEquals(PreviewBackdrop.Background,lensBrush);
     double? previewBrightness;
     DispatcherOperation? pendingText;
     internal Action<double,double>? HeightTransitionRequested;
@@ -31,7 +38,7 @@ public partial class OverlaySurface : UserControl
     {
         InitializeComponent();SetBinding(CurrentTextProperty,new Binding("Current"));SetBinding(NextTextProperty,new Binding("Next"));
         SetBinding(CurrentTranslationProperty,new Binding("CurrentTranslation"));SetBinding(NextTranslationProperty,new Binding("NextTranslation"));
-        Loaded+=(_,_)=>FlushText(false);Unloaded+=(_,_)=>{pendingText?.Abort();pendingText=null;StopTransitions();};
+        Loaded+=(_,_)=>FlushText(false);Unloaded+=(_,_)=>{pendingText?.Abort();pendingText=null;StopTransitions();previewLens?.Dispose();previewLens=null;lensBrush=null;renderedLens=null;};
     }
     static void TextChanged(DependencyObject d,DependencyPropertyChangedEventArgs e)=>((OverlaySurface)d).QueueText();
     void QueueText()
@@ -206,16 +213,58 @@ public partial class OverlaySurface : UserControl
         if(!visible)
         {
             PreviewBackdrop.Effect=null;
+            if(previewScene is not null){PreviewBackdrop.Background=previewBrush;Material.SetDockFinish(false);}
             return;
         }
         bool frost=appearance.Material=="frost";
+        if(IsLoaded && ActualWidth>0 && ActualHeight>0){
+            var origin=TranslatePoint(new Point(),previewScene!);
+            var rect=new Rect(origin.X,origin.Y,ActualWidth,ActualHeight);
+            if(rect!=previewViewbox){previewViewbox=rect;previewBrush!.Viewbox=rect;}
+            if(!frost && appearance.LiquidRefraction && !SystemParameters.HighContrast && DrawPreviewLens(rect)){
+                PreviewBackdrop.Background=lensBrush;PreviewBackdrop.Effect=null;
+                PreviewBackdrop.Opacity=appearance.BackgroundEffectOpacity();Material.SetDockFinish(true);
+                return;
+            }
+        }
+        Material.SetDockFinish(false);
+        PreviewBackdrop.Background=previewBrush;
         PreviewBackdrop.Opacity=(frost?.98:.78)*appearance.BackgroundEffectOpacity();
         double radius=frost?22+12*appearance.GlassIntensity:7+7*appearance.GlassIntensity;
         if(PreviewBackdrop.Effect is not BlurEffect blur || blur.Radius!=radius)
             PreviewBackdrop.Effect=new BlurEffect{Radius=radius,RenderingBias=RenderingBias.Quality};
-        if(!IsLoaded || ActualWidth<=0 || ActualHeight<=0)return;
-        var origin=TranslatePoint(new Point(),previewScene!);var rect=new Rect(origin.X,origin.Y,ActualWidth,ActualHeight);
-        if(rect!=previewViewbox){previewViewbox=rect;previewBrush!.Viewbox=rect;}
+    }
+    // Only the editor's original, synthetic wallpaper is sampled here. Never read the
+    // desktop into managed memory. Cache the preview; text changes are not repaint ticks.
+    bool DrawPreviewLens(Rect view)
+    {
+        if(previewLensUnavailable || previewScene is null)return false;
+        double dpi=VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var key=(view,previewScene.RenderSize,dpi,appearance,previewBrightness);
+        if(renderedLens==key && lensBrush is not null)return true;
+        int w=(int)Math.Ceiling(view.Width*dpi),h=(int)Math.Ceiling(view.Height*dpi);
+        if(w<=0 || h<=0 || (long)w*h>4000000)return false;
+        try{
+            const int margin=32;
+            int sw=w+2*margin,sh=h+2*margin;
+            var scene=new DrawingVisual();
+            using(var dc=scene.RenderOpen()){
+                var backdrop=new VisualBrush(previewScene){ViewboxUnits=BrushMappingMode.Absolute,
+                    Viewbox=new Rect(view.X-margin/dpi,view.Y-margin/dpi,sw/dpi,sh/dpi),Stretch=Stretch.Fill};
+                dc.DrawRectangle(backdrop,null,new Rect(0,0,sw/dpi,sh/dpi));
+            }
+            var frame=new RenderTargetBitmap(sw,sh,96*dpi,96*dpi,PixelFormats.Pbgra32);
+            frame.Render(scene);var bg=new byte[sw*sh*4];frame.CopyPixels(bg,sw*4,0);
+            previewLens??=new();
+            var pixels=previewLens.RenderOffscreenBgra(bg,sw,sh,w,h,margin,margin,
+                (float)(appearance.ResolveCornerRadius(view.Width,view.Height)*dpi),(float)dpi,1,appearance,out _);
+            var bitmap=BitmapSource.Create(w,h,96*dpi,96*dpi,PixelFormats.Pbgra32,null,pixels,w*4);bitmap.Freeze();
+            lensBrush=new ImageBrush(bitmap){Stretch=Stretch.Fill};lensBrush.Freeze();renderedLens=key;
+            return true;
+        }
+        catch(Exception ex) when(ex is ExternalException or InvalidOperationException or NotSupportedException){
+            previewLensUnavailable=true;previewLens?.Dispose();previewLens=null;return false;
+        }
     }
     void SurfaceSizeChanged(object sender,SizeChangedEventArgs e){UpdateClip();UpdatePreviewBackdrop();}
     void UpdateClip()

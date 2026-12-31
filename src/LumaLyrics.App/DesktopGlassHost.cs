@@ -35,8 +35,11 @@ internal sealed class DesktopGlassHost : IDisposable
     DispatcherTimer? refractionTimer;
     DateTimeOffset nextRefractionRetryUtc;
     OverlayAppearance currentAppearance = new();
-    float lightX = 0.25f, lightY = 0.2f;
-    long lastLuminanceTick;
+    long lastLuminanceTick,lastLuminanceGeneration,lastMotionTick,lastRefractionPump,lastCompositionPump;
+    bool compositionCadence;
+    DispatcherOperation? scheduledFrame;
+    (int X,int Y,int W,int H,float Radius,float Dpi,double Intensity,double Fade,bool Adaptive)? lastFrameRequest;
+    CompositionBrush? selectedBrush;
     bool usingRefraction;
     bool displayAffinityApplied;
     bool simulateFallbackActive;
@@ -45,10 +48,31 @@ internal sealed class DesktopGlassHost : IDisposable
     internal LiquidRefractionFallbackReason RefractionFallbackReason {get;private set;}=LiquidRefractionFallbackReason.Disabled;
     internal string? RefractionError {get;private set;}
     internal long RefractionCapturedFrames=>refractionEngine?.CapturedFrames??0;
+    internal long RefractionUniqueFrames=>refractionEngine?.UniqueFrames??0;
     internal long RefractionRenderedFrames=>refractionEngine?.RenderedFrames??0;
     internal bool DisplayAffinityApplied=>displayAffinityApplied;
     internal RegionLuminanceSummary? LatestRegionLuminance=>refractionEngine?.LatestLuminance;
     internal event Action<RegionLuminanceSummary>? RegionLuminanceUpdated;
+    internal event Action<bool>? DockFinishChanged;
+    bool dockShowing;
+    internal Action<double>? VerificationFrameTiming { get; set; }
+    internal Action<long>? VerificationPresented { get; set; }
+    bool verificationFrozen;
+    internal void FreezeForSyntheticCapture()
+    {
+        if(!Environment.GetCommandLineArgs().Contains("--verify-overlay-dock-benchmark"))
+            throw new InvalidOperationException("Verification fixture only.");
+        verificationFrozen=true;StopRefractionTimer();
+        // Renderer is stopped before WDA is lifted for a screen capture of the
+        // original verification fixture. Never apply this in normal operation.
+        SetCaptureAffinity(false);
+    }
+
+    void ShowDockFinish(bool show)
+    {
+        if(dockShowing==show)return;
+        dockShowing=show;DockFinishChanged?.Invoke(show);
+    }
     internal float CurrentBlurAmount=>parameters.BlurAmount;
     internal float CurrentSaturation=>parameters.Saturation;
     internal string? EffectError {get;private set;}
@@ -117,6 +141,7 @@ internal sealed class DesktopGlassHost : IDisposable
             catch(Exception ex){UseHostBackdrop(ex);}
         }
         else {surface.Brush=brush;EffectError=error;}
+        selectedBrush=surface.Brush;
         geometry=compositor.CreateRoundedRectangleGeometry();clip=compositor.CreateGeometricClip(geometry);surface.Clip=clip;target.Root=surface;
     }
     public void Update(OverlayAppearance appearance)
@@ -146,8 +171,7 @@ internal sealed class DesktopGlassHost : IDisposable
         }
         // The native layered alpha stays 255. Combining its fade with a host backdrop
         // can expose the legacy black surface; fade the compositor visual instead.
-        float nextOpacity=(float)Math.Clamp((appearance.Material=="frost"?.98:.78)*appearance.BackgroundEffectOpacity()*foreground.Opacity,0,1);
-        if(nextOpacity!=opacity){surface!.Opacity=nextOpacity;opacity=nextOpacity;}
+        UpdateVisualOpacity(dockShowing);
         var size=(width,height,(int)Math.Ceiling(rx),(int)Math.Ceiling(ry));
         if(regionSize!=size)
         {
@@ -170,10 +194,20 @@ internal sealed class DesktopGlassHost : IDisposable
         }
         SyncRefractionState(appearance,bounds.Left,bounds.Top,width,height,Math.Min(rx,ry));
     }
-    internal void SetLightPosition(double x,double y)
+    void UpdateVisualOpacity(bool lensReady)
     {
-        lightX=(float)Math.Clamp(x,0,1);
-        lightY=(float)Math.Clamp(y,0,1);
+        // The Android lens fully replaces pixels under the silhouette. Blending an
+        // opaque sampled lens at 78% revealed a second, sharp unwarped desktop.
+        float nextOpacity=(float)Math.Clamp((lensReady?1:currentAppearance.Material=="frost"?.98:.78)*
+            currentAppearance.BackgroundEffectOpacity()*foreground.Opacity,0,1);
+        if(nextOpacity!=opacity && surface is not null){surface.Opacity=nextOpacity;opacity=nextOpacity;}
+    }
+    void SelectLens(bool ready)
+    {
+        if(surface is null)return;
+        CompositionBrush? next=ready?refractionBrush:(CompositionBrush?)effectBrush??brush;
+        if(!ReferenceEquals(selectedBrush,next)){surface.Brush=next;selectedBrush=next;}
+        ShowDockFinish(ready);UpdateVisualOpacity(ready);
     }
     internal void SimulateRefractionFallback(LiquidRefractionFallbackReason reason)
     {
@@ -182,6 +216,7 @@ internal sealed class DesktopGlassHost : IDisposable
     }
     void SyncRefractionState(OverlayAppearance appearance,int left,int top,int width,int height,float cornerRadiusPx)
     {
+        if(verificationFrozen)return;
         if(!appearance.LiquidRefraction)
         {
             simulateFallbackActive=false;
@@ -205,7 +240,18 @@ internal sealed class DesktopGlassHost : IDisposable
                 return;
             }
         }
-        RenderRefractionFrame(left,top,width,height,cornerRadiusPx,forceLuminance:true);
+        // Geometry/UI callbacks merely update parameters. Frame work is coalesced
+        // into one cadence; repeated WPF layout callbacks must not trigger capture.
+        var request=(left,top,width,height,cornerRadiusPx,(float)VisualTreeHelper.GetDpi(foreground).DpiScaleX,
+            appearance.GlassIntensity,appearance.BackgroundEffectOpacity(),appearance.AdaptiveContrast);
+        if(lastFrameRequest!=request){
+            lastFrameRequest=request;lastMotionTick=Environment.TickCount64;
+            SetCompositionCadence(true);
+            if(refractionTimer is not null)refractionTimer.Interval=TimeSpan.FromMilliseconds(16);
+            // Coalesce WPF layout/drag callbacks and run before a new displayed frame.
+            if(scheduledFrame?.Status!=DispatcherOperationStatus.Pending)
+                scheduledFrame=foreground.Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>{scheduledFrame=null;RefractionTick(null,EventArgs.Empty);}));
+        }
     }
     bool TryStartRefraction(int width,int height,out LiquidRefractionFallbackReason failReason)
     {
@@ -218,6 +264,7 @@ internal sealed class DesktopGlassHost : IDisposable
         try
         {
             SetCaptureAffinity(true);
+            if(!displayAffinityApplied){failReason=LiquidRefractionFallbackReason.CaptureUnavailable;return false;}
             refractionEngine??=new();
             if(!refractionEngine.TryInitialize(out failReason))
             {
@@ -247,11 +294,11 @@ internal sealed class DesktopGlassHost : IDisposable
                 refractionBrush=compositor.CreateSurfaceBrush(refractionSurface);
                 refractionBrush.Stretch=CompositionStretch.Fill;
             }
-            surface.Brush=refractionBrush;
             usingRefraction=true;
             RefractionFallbackReason=LiquidRefractionFallbackReason.None;
             RefractionError=null;
-            StartRefractionTimer();
+            lastMotionTick=Environment.TickCount64;lastFrameRequest=null;
+            StartRefractionTimer();SetCompositionCadence(true);
             return true;
         }
         catch(Exception ex)
@@ -272,6 +319,7 @@ internal sealed class DesktopGlassHost : IDisposable
         }
         if(recreated)
         {
+            SelectLens(false);
             if(compositor is null)return;
             (refractionSurface as IDisposable)?.Dispose();refractionBrush?.Dispose();
             int hr=compositor.As<D3D11Native.ICompositorInterop>()
@@ -281,18 +329,35 @@ internal sealed class DesktopGlassHost : IDisposable
             finally{D3D11Native.SafeRelease(ref rawSurface);}
             refractionBrush=compositor.CreateSurfaceBrush(refractionSurface);
             refractionBrush.Stretch=CompositionStretch.Fill;
-            surface.Brush=refractionBrush;
         }
         long now=Environment.TickCount64;
-        bool wantLum=forceLuminance || now-lastLuminanceTick>=350;
-        if(!refractionEngine.CaptureAndRender(handle,left,top,width,height,cornerRadiusPx,lightX,lightY,currentAppearance,wantLum,out var errReason))
+        bool wantLum=currentAppearance.AdaptiveContrast && (forceLuminance || now-lastLuminanceTick>=350);
+        long verificationStart=VerificationFrameTiming is null?0:System.Diagnostics.Stopwatch.GetTimestamp();
+        long renderedBefore=refractionEngine.RenderedFrames;
+        if(!refractionEngine.CaptureAndRender(handle,left,top,width,height,cornerRadiusPx,(float)VisualTreeHelper.GetDpi(foreground).DpiScaleX,currentAppearance,wantLum,out var errReason))
         {
             FallbackFromRefraction(errReason,refractionEngine.LastError);
             return;
         }
-        if(wantLum && refractionEngine.LatestLuminance is {} lum)
+        if(verificationStart!=0)VerificationFrameTiming?.Invoke(System.Diagnostics.Stopwatch.GetElapsedTime(verificationStart).TotalMilliseconds);
+        if(refractionEngine.RenderedFrames>renderedBefore)
         {
-            lastLuminanceTick=now;
+            lastMotionTick=now;SetCompositionCadence(true);
+            VerificationPresented?.Invoke(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+        SelectLens(refractionEngine.FrameMatchesPlacement);
+        if(refractionTimer is not null){
+            // Same dirty/on-demand intent as Android: fast while moving, slower
+            // inspection of an idle external desktop. The exact GPU comparison never
+            // presents duplicate scene generations.
+            bool active=now-lastMotionTick<=220;
+            SetCompositionCadence(active);
+            var interval=TimeSpan.FromMilliseconds(active?16:32);
+            if(refractionTimer.Interval!=interval)refractionTimer.Interval=interval;
+        }
+        if(refractionEngine.LuminanceGeneration!=lastLuminanceGeneration && refractionEngine.LatestLuminance is {} lum)
+        {
+            lastLuminanceTick=now;lastLuminanceGeneration=refractionEngine.LuminanceGeneration;
             RegionLuminanceUpdated?.Invoke(lum);
         }
     }
@@ -300,15 +365,45 @@ internal sealed class DesktopGlassHost : IDisposable
     {
         if(refractionTimer is null)
         {
-            refractionTimer=new(DispatcherPriority.Render,foreground.Dispatcher){Interval=TimeSpan.FromMilliseconds(33)};
+            refractionTimer=new(DispatcherPriority.Render,foreground.Dispatcher){Interval=TimeSpan.FromMilliseconds(16)};
             refractionTimer.Tick+=RefractionTick;
         }
         refractionTimer.Start();
     }
-    void StopRefractionTimer()=>refractionTimer?.Stop();
+    void SetCompositionCadence(bool enable)
+    {
+        if(compositionCadence==enable)return;
+        compositionCadence=enable;
+        if(enable)System.Windows.Media.CompositionTarget.Rendering+=RefractionOnComposition;
+        else System.Windows.Media.CompositionTarget.Rendering-=RefractionOnComposition;
+    }
+    void RefractionOnComposition(object? sender,EventArgs e)
+    {
+        // Only while the desktop or lens moved recently. Use the actual WPF/DWM
+        // presentation cadence rather than the Windows timer resolution (~15.6ms).
+        // No synchronous GPU readback and never an always-on rendering subscription.
+        if(Environment.TickCount64-lastMotionTick>220){SetCompositionCadence(false);return;}
+        lastCompositionPump=System.Diagnostics.Stopwatch.GetTimestamp();
+        RefractionTick(sender,e);
+    }
+    void StopRefractionTimer()
+    {
+        SetCompositionCadence(false);
+        refractionTimer?.Stop();
+        scheduledFrame?.Abort();scheduledFrame=null;
+    }
     void RefractionTick(object? sender,EventArgs e)
     {
         if(!usingRefraction || !foreground.IsVisible || handle==0){StopRefractionTimer();return;}
+        long stamp=System.Diagnostics.Stopwatch.GetTimestamp();
+        // During interactive rendering the timer is only a watchdog. Use it if
+        // the WPF compositor has not ticked for two ordinary 60Hz frames.
+        if(ReferenceEquals(sender,refractionTimer) && compositionCadence && lastCompositionPump!=0 &&
+            System.Diagnostics.Stopwatch.GetElapsedTime(lastCompositionPump,stamp).TotalMilliseconds<32)return;
+        // A timer and a rendering callback can arrive together. Coalesce those
+        // two requests, but leave enough headroom for 120/144Hz displays.
+        if(lastRefractionPump!=0 && System.Diagnostics.Stopwatch.GetElapsedTime(lastRefractionPump,stamp).TotalMilliseconds<4)return;
+        lastRefractionPump=stamp;
         if(!GetWindowRect(NativeWindow.Handle(foreground),out var bounds))return;
         int width=bounds.Right-bounds.Left,height=bounds.Bottom-bounds.Top;
         if(width<=0 || height<=0)return;
@@ -324,23 +419,15 @@ internal sealed class DesktopGlassHost : IDisposable
     }
     void StopRefraction(LiquidRefractionFallbackReason reason,string? error)
     {
-        bool wasActive=usingRefraction;
-        usingRefraction=false;
+        usingRefraction=false;SelectLens(false);lastFrameRequest=null;
         RefractionFallbackReason=reason;
         RefractionError=error;
         StopRefractionTimer();
-        if(surface is not null && (wasActive || ReferenceEquals(surface.Brush,refractionBrush)))
-            surface.Brush=(CompositionBrush?)effectBrush??brush;
         SetCaptureAffinity(false);
-        if(reason==LiquidRefractionFallbackReason.Disabled)
-        {
-            nextRefractionRetryUtc=DateTimeOffset.MinValue;
-            DisposeRefraction();
-        }
-        else if(reason==LiquidRefractionFallbackReason.DeviceLost)
-        {
-            DisposeRefraction();
-        }
+        // Once exclusion is lifted, discard every old captured texture. Do not keep
+        // VRAM or duplication subscriptions alive in ordinary system-glass fallback.
+        if(reason==LiquidRefractionFallbackReason.Disabled)nextRefractionRetryUtc=DateTimeOffset.MinValue;
+        DisposeRefraction();
     }
     void SetCaptureAffinity(bool exclude)
     {
@@ -351,6 +438,10 @@ internal sealed class DesktopGlassHost : IDisposable
             nint fg=NativeWindow.Handle(foreground);
             bool okFg=fg!=0 && D3D11Native.SetWindowDisplayAffinity(fg,desired);
             displayAffinityApplied=okSub && okFg;
+            if(!displayAffinityApplied){
+                if(okSub)D3D11Native.SetWindowDisplayAffinity(handle,D3D11Native.WDA_NONE);
+                if(okFg)D3D11Native.SetWindowDisplayAffinity(fg,D3D11Native.WDA_NONE);
+            }
         }
         else if(displayAffinityApplied)
         {
@@ -364,9 +455,9 @@ internal sealed class DesktopGlassHost : IDisposable
     {
         StopRefractionTimer();
         refractionBrush?.Dispose();(refractionSurface as IDisposable)?.Dispose();refractionEngine?.Dispose();
-        refractionBrush=null;refractionSurface=null;refractionEngine=null;
+        refractionBrush=null;refractionSurface=null;refractionEngine=null;lastLuminanceGeneration=0;
     }
-    public void Hide(){StopRefractionTimer();if(IsVisible)ShowWindow(handle,0);}
+    public void Hide(){if(usingRefraction)StopRefraction(LiquidRefractionFallbackReason.Disabled,null);StopRefractionTimer();if(IsVisible)ShowWindow(handle,0);}
     // Factory loading can finish after CreateBrush, even when the overlay stays stationary.
     void CheckFactory()
     {
@@ -394,7 +485,7 @@ internal sealed class DesktopGlassHost : IDisposable
     void UseHostBackdrop(Exception ex)
     {
         EffectError=$"0x{ex.HResult:X8} {ex.Message}";
-        surface!.Brush=brush;
+        if(!dockShowing){surface!.Brush=brush;selectedBrush=brush;}
         DisposeEffects();
     }
     void DisposeEffects()

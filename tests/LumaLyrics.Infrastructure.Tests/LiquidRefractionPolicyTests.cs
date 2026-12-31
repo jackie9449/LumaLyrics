@@ -46,13 +46,26 @@ public sealed class LiquidRefractionPolicyTests : IDisposable
         var mid = LiquidRefractionPolicy.ComputeParameters(LiquidEnabled with { GlassIntensity = 0.5 });
         var high = LiquidRefractionPolicy.ComputeParameters(LiquidEnabled with { GlassIntensity = 1.0 });
 
-        Assert.True(low.BlurSigmaPx < mid.BlurSigmaPx && mid.BlurSigmaPx < high.BlurSigmaPx);
+        Assert.True(low.BlurRadiusDip < mid.BlurRadiusDip && mid.BlurRadiusDip < high.BlurRadiusDip);
         Assert.True(low.RefractionStrengthPx < mid.RefractionStrengthPx && mid.RefractionStrengthPx < high.RefractionStrengthPx);
         Assert.True(low.DispersionPx < mid.DispersionPx && mid.DispersionPx < high.DispersionPx);
-        Assert.True(low.RimBandPx < mid.RimBandPx && mid.RimBandPx < high.RimBandPx);
         Assert.True(low.Saturation < mid.Saturation && mid.Saturation < high.Saturation);
-        Assert.True(low.SpecularStrength < mid.SpecularStrength && mid.SpecularStrength < high.SpecularStrength);
+        var dock = LiquidRefractionPolicy.ComputeParameters(LiquidEnabled);
+        Assert.Equal(3.2f, dock.BlurRadiusDip, 4);
+        Assert.Equal(18f, dock.RefractionStrengthPx, 4);
+        Assert.Equal(1.45f, dock.DispersionPx, 4);
+        Assert.Equal(1.28f, dock.Saturation, 4);
         Assert.InRange(high.TintOpacity, 0f, 0.42f);
+    }
+
+    [Theory]
+    [InlineData(0f,0f)]
+    [InlineData(3.2f,2.34752f)]
+    [InlineData(4.8f,3.27128f)]
+    [InlineData(6.4f,4.19504f)]
+    public void AndroidRenderEffectRadiusUsesHwuiSigma(float radius,float expected)
+    {
+        Assert.Equal(expected,LiquidRefractionPolicy.AndroidBlurSigmaPx(radius),4);
     }
 
     [Fact]

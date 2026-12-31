@@ -30,6 +30,12 @@ public partial class MainWindow
             File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
             return;
         }
+        if(Environment.GetCommandLineArgs().Contains("--verify-overlay-dock-benchmark"))
+        {
+            await VerifyDockBenchmarkAsync(directory,checks);
+            File.WriteAllText(Path.Combine(directory,"ui-check.json"),JsonSerializer.Serialize(checks,new JsonSerializerOptions{WriteIndented=true}));
+            return;
+        }
         if(Environment.GetCommandLineArgs().Contains("--verify-overlay-refraction"))
         {
             await VerifyOverlayRefractionAsync(directory,checks);

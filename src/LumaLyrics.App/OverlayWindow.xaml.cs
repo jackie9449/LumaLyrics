@@ -46,7 +46,10 @@ public partial class OverlayWindow : Window
     internal bool UsingLiquidRefraction=>backdrop.UsingLiquidRefraction;
     internal LiquidRefractionFallbackReason RefractionFallbackReason=>backdrop.RefractionFallbackReason;
     internal string? RefractionError=>backdrop.RefractionError;
+    internal void SetVerificationFrameTiming(Action<double> sink,Action<long>? presented=null)=>backdrop.SetVerificationFrameTiming(sink,presented);
+    internal void FreezeForSyntheticCapture()=>backdrop.FreezeForSyntheticCapture();
     internal long RefractionCapturedFrames=>backdrop.RefractionCapturedFrames;
+    internal long RefractionUniqueFrames=>backdrop.RefractionUniqueFrames;
     internal long RefractionRenderedFrames=>backdrop.RefractionRenderedFrames;
     internal bool DisplayAffinityApplied=>backdrop.DisplayAffinityApplied;
     internal RegionLuminanceSummary? LatestRegionLuminance=>backdrop.LatestRegionLuminance;
@@ -68,7 +71,7 @@ public partial class OverlayWindow : Window
         InitializeComponent(); this.owner=owner; this.settings=settings;this.transport=transport??owner.ControlOverlayPlaybackAsync;
         this.offsetState=offsetState??owner.GetOverlayOffsetState;
         this.adjustOffset=adjustOffset??(delta=>{if(delta.HasValue)owner.AdjustOverlayOffset(delta.Value);else owner.ResetOverlayOffset();});
-        DataContext=vm;backdrop=new(this);backdrop.RegionLuminanceUpdated+=ApplyGpuRegionLuminance;RefreshTranslationToggle();RefreshOffsetDisplay();
+        DataContext=vm;backdrop=new(this);backdrop.DockFinishChanged+=LyricSurface.Material.SetDockFinish;backdrop.RegionLuminanceUpdated+=ApplyGpuRegionLuminance;RefreshTranslationToggle();RefreshOffsetDisplay();
         LyricSurface.HeightTransitionRequested=StartHeightTransition;
         heightAnimTimer.Tick+=(_,_)=>OnHeightTransitionFrame();
         ToolbarPopup.CustomPopupPlacementCallback=(popup,target,offset)=>PlaceHoverPopup(popup,target);
@@ -85,7 +88,7 @@ public partial class OverlayWindow : Window
         SourceInitialized+=(_,_)=>{NativeWindow.NoActivate(this);nativeSource=HwndSource.FromHwnd(NativeWindow.Handle(this));nativeSource.AddHook(MoveHook);EnsureVisibleBounds();};
         Loaded+=(_,_)=> {if(placed)return;var left=settings.OverlayLeft;var top=settings.OverlayTop;ApplyStyle();UpdateLayout();InitializeMonitorPlacement(left,top);placed=true;RememberPosition();};
         MouseEnter+=(_,_)=>{if(interactiveMove)return;ShowHoverControls();LyricSurface.SetInteraction(new(.35,0),true);};
-        MouseMove+=(_,e)=>{if(interactiveMove)return;var p=e.GetPosition(LyricSurface);double nx=p.X/Math.Max(1,LyricSurface.ActualWidth),ny=p.Y/Math.Max(1,LyricSurface.ActualHeight);LyricSurface.SetInteraction(new(nx,0),true);if(CurrentAppearance.Animations&&!settings.ReduceMotion)backdrop.SetLightPosition(nx,ny);};
+        MouseMove+=(_,e)=>{if(interactiveMove)return;var p=e.GetPosition(LyricSurface);double nx=p.X/Math.Max(1,LyricSurface.ActualWidth);LyricSurface.SetInteraction(new(nx,0),true);};
         MouseLeave+=(_,_)=>{if(interactiveMove)return;toolbarDelay.Start();LyricSurface.SetInteraction(new(.25,0),false);};
         toolbarDelay.Tick+=(_,_)=>{
             toolbarDelay.Stop();

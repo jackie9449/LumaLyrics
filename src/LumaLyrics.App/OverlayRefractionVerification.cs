@@ -36,7 +36,7 @@ public partial class MainWindow
             // High-contrast checkerboard with vertical split stripe for refraction, dispersion, and blur assertions.
             var checker = BuildCheckerScene(srcW, srcH);
             var outChecker = engine.RenderOffscreenBgra(
-                checker, srcW, srcH, outW, outH, margin, margin, radius, 0.2f, 0.15f, liquid, out var checkerLum);
+                checker, srcW, srcH, outW, outH, margin, margin, radius, 1f, 1, liquid, out var checkerLum);
 
             int cornerAlpha = outChecker[3] + outChecker[(outW - 1) * 4 + 3]
                 + outChecker[(outH - 1) * outW * 4 + 3]
@@ -75,7 +75,7 @@ public partial class MainWindow
             // Left-bright / right-dark gradient scene for region luminance adaptation and Fresnel rim checks.
             var gradient = BuildGradientScene(srcW, srcH);
             var outGradient = engine.RenderOffscreenBgra(
-                gradient, srcW, srcH, outW, outH, margin, margin, radius, 0.2f, 0.15f, liquid, out var gradLum);
+                gradient, srcW, srcH, outW, outH, margin, margin, radius, 1f, 1, liquid, out var gradLum);
             checks["refraction.gpu.gradientLeftLum"] = Math.Round(gradLum.LeftLuminance, 3);
             checks["refraction.gpu.gradientRightLum"] = Math.Round(gradLum.RightLuminance, 3);
             checks["refraction.gpu.gradientSpread"] = Math.Round(gradLum.Spread, 3);
@@ -90,7 +90,22 @@ public partial class MainWindow
             checks["refraction.gpu.innerLum"] = Math.Round(innerL, 1);
             SaveBgraPng(outGradient, outW, outH, Path.Combine(directory, "refraction-gradient.png"));
             _ = checkerLum;
+            VerifyOrientedCrops(engine,liquid,directory,checks);
+            VerifyGaussianPulse(engine,liquid,checks);
         }
+
+        // Render the actual editor preview (the live opt-in HWND intentionally cannot be screenshotted).
+        var preview = new OverlaySurface {CurrentText="浮光歌词",NextText="桌面液态玻璃 · 方向验证"};
+        var editor = new GlassPreviewScene(preview);
+        var previewWindow=new Window {Owner=this,Width=690,Height=255,ShowInTaskbar=false,Content=editor};
+        try{
+            previewWindow.Show();preview.Apply(liquid,true);previewWindow.UpdateLayout();
+            await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
+            checks["refraction.preview.runtimeShader"]=preview.PreviewLensActive;
+            VisualVerification.Save(editor,Path.Combine(directory,"navigation-glass-preview.png"),true);
+            preview.Apply(liquid with{LiquidRefraction=false},true);previewWindow.UpdateLayout();
+            checks["refraction.preview.offRestoresScene"]=!preview.PreviewLensActive;
+        } finally { previewWindow.Close(); }
 
         // 2. Live DesktopGlassHost integration: WDA_EXCLUDEFROMCAPTURE, DXGI capture/render, and automatic fallbacks.
         var lyrics = new PlayerViewModel { Current = "把此刻，轻轻唱成一束光。", Next = "Real-time GPU liquid refraction" };
@@ -163,6 +178,87 @@ public partial class MainWindow
         finally
         {
             floating.Close();
+        }
+    }
+
+    // A 2-pixel black stripe through the centre of a white scene must turn into
+    // ONE Gaussian trough, not a set of offset copies. Independently evaluate
+    // the discrete kernel + Android's centre zoom against the actual GPU output.
+    static void VerifyGaussianPulse(LiquidRefractionEngine engine,OverlayAppearance liquid,Dictionary<string,object?> checks)
+    {
+        const int w=420,h=180,margin=32,sw=w+2*margin,sh=h+2*margin,stripe=160;
+        var source=new byte[sw*sh*4];
+        for(int y=0;y<sh;y++)for(int x=0;x<sw;x++){
+            int i=(y*sw+x)*4;byte v=(byte)(x>=margin+stripe && x<margin+stripe+2?0:255);
+            source[i]=source[i+1]=source[i+2]=v;source[i+3]=255;
+        }
+        var exact=liquid with{GlassIntensity=.76};
+        foreach(float dpi in new[]{1f,1.5f,2f}){
+            byte[] rendered=engine.RenderOffscreenBgra(source,sw,sh,w,h,margin,margin,90,dpi,1,exact,out _);
+            double sigma=.57735*3.2*dpi+.5;int kr=(int)Math.Ceiling(3*sigma);
+            double[] weights=Enumerable.Range(-kr,kr*2+1).Select(v=>Math.Exp(-v*v/(2*sigma*sigma))).ToArray();
+            double norm=weights.Sum();
+            double BlurredAt(int x){
+                double s=0;
+                for(int k=-kr;k<=kr;k++)s+=weights[k+kr]*(x+k>=stripe && x+k<stripe+2?0:255);
+                return s/norm;
+            }
+            var profile=new List<int>();double err=0;
+            for(int x=130;x<195;x++){
+                double mapped=w*.5+(x+.5-w*.5)/1.03-.5;
+                int a=(int)Math.Floor(mapped);double b=mapped-a;
+                double expected=BlurredAt(a)*(1-b)+BlurredAt(a+1)*b;
+                int actual=rendered[(h/2*w+x)*4+1];
+                profile.Add(actual);err=Math.Max(err,Math.Abs(actual-expected));
+            }
+            int minimum=profile.IndexOf(profile.Min());
+            bool monotonic=true;
+            for(int i=1;i<profile.Count;i++)if(i<=minimum?profile[i]>profile[i-1]+1:profile[i]<profile[i-1]-1)monotonic=false;
+            checks[$"refraction.gaussian.{dpi:F1}.maxError"]=Math.Round(err,3);
+            checks[$"refraction.gaussian.{dpi:F1}.oneTrough"]=monotonic && profile.Min()<240;
+            checks[$"refraction.gaussian.{dpi:F1}.matchesIndependentKernel"]=err<=3;
+        }
+    }
+
+    // Independently rotate a labelled four-colour virtual desktop, then copy exactly the
+    // source region the production DXGI path would use. Not a screenshot of personal data.
+    static void VerifyOrientedCrops(LiquidRefractionEngine engine, OverlayAppearance a,string dir,Dictionary<string,object?> checks)
+    {
+        const int width=533,height=219,x0=41,y0=23,cw=424,ch=153,dx=7,dy=12,w=391,h=121;
+        byte[] screen=new byte[width*height*4];
+        for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+            bool left=x<x0+dx+w/2,top=y<y0+dy+h/2;
+            var color=(left,top) switch{(true,true)=>(225,63,61),(false,true)=>(43,172,99),
+                (true,false)=>(43,97,227),_=>(233,186,49)};
+            int i=(y*width+x)*4;
+            int line=x%47<3 || y%39<3 ? 24:0;
+            screen[i]=(byte)(color.Item3-line);screen[i+1]=(byte)(color.Item2-line);
+            screen[i+2]=(byte)(color.Item1-line);screen[i+3]=255;
+        }
+        byte[]? baseline=null;
+        foreach(int rot in new[]{1,2,3,4}){
+            int rw=(rot==2 || rot==4)?height:width,rh=width*height/rw;
+            byte[] raw=new byte[rw*rh*4];
+            for(int sy=0;sy<rh;sy++)for(int sx=0;sx<rw;sx++){
+                (int x,int y)=rot switch{2=>(width-1-sy,sx),3=>(width-1-sx,height-1-sy),
+                    4=>(sy,height-1-sx),_=>(sx,sy)};
+                Buffer.BlockCopy(screen,(y*width+x)*4,raw,(sy*rw+sx)*4,4);
+            }
+            var crop=LiquidRefractionEngine.RawCrop(x0,y0,x0+cw,y0+ch,rw,rh,rot);
+            int sw=crop.Right-crop.Left,sh=crop.Bottom-crop.Top;
+            var src=new byte[sw*sh*4];
+            for(int j=0;j<sh;j++) Buffer.BlockCopy(raw,((crop.Top+j)*rw+crop.Left)*4,src,j*sw*4,sw*4);
+            byte[] dst=engine.RenderOffscreenBgra(src,sw,sh,w,h,dx,dy,50,1.5f,rot,a,out var lum);
+            int Err(int x,int y,int channel)=>dst[(y*w+x)*4+channel];
+            bool tl=Err(68,23,2)>Err(68,23,1)+50, tr=Err(315,23,1)>Err(315,23,2)+50;
+            bool bl=Err(68,88,0)>Err(68,88,2)+50, br=Err(315,88,2)>Err(315,88,0)+75;
+            checks[$"refraction.rotation.{(rot-1)*90}.fourCorners"]=tl&&tr&&bl&&br;
+            checks[$"refraction.rotation.{(rot-1)*90}.brightnessOrientation"]=lum.RightLuminance>lum.LeftLuminance;
+            baseline??=dst;
+            var max=dst.Zip(baseline,(v,b)=>Math.Abs(v-b)).Max();
+            checks[$"refraction.rotation.{(rot-1)*90}.maxChannelError"]=max;
+            checks[$"refraction.rotation.{(rot-1)*90}.matchesIdentity"]=max<=2;
+            if(rot==1) SaveSideBySideComparison(src,sw,sh,dx,dy,dst,w,h,Path.Combine(dir,"navigation-glass-direction.png"));
         }
     }
 

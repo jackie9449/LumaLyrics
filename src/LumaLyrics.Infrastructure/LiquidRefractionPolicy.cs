@@ -16,7 +16,7 @@ public enum LiquidRefractionFallbackReason
 }
 
 public sealed record LiquidRefractionParameters(
-    float BlurSigmaPx,
+    float BlurRadiusDip,
     float RefractionStrengthPx,
     float DispersionPx,
     float RimBandPx,
@@ -58,15 +58,16 @@ public static class LiquidRefractionPolicy
     {
         float i = (float)(double.IsFinite(appearance.GlassIntensity) ? Math.Clamp(appearance.GlassIntensity, 0, 1) : 0.55);
         double opacity = double.IsFinite(appearance.Opacity) ? Math.Clamp(appearance.Opacity, 0, 1) : 0.16;
-        return new(
-            BlurSigmaPx: 2.2f + 3.4f * i,
-            RefractionStrengthPx: 10f + 16f * i,
-            DispersionPx: 1.6f + 2.4f * i,
-            RimBandPx: 14f + 14f * i,
-            Saturation: 1.18f + 0.24f * i,
-            SpecularStrength: 0.28f + 0.34f * i,
-            TintOpacity: (float)Math.Clamp(opacity * 0.45, 0, 0.42));
+        // .76 is the desktop liquid preset and reproduces the Android navigation lens.
+        float k = 0.50f + 0.50f * i / 0.76f;
+        return new(3.2f*k, 18f*k, 1.45f*k, 16f, 1f+0.28f*k, k,
+            (float)Math.Clamp(opacity * 0.45, 0, 0.42));
     }
+
+    // Android RenderEffect receives a radius, not Gaussian sigma. HWUI JNI converts
+    // this through Blur::convertRadiusToSigma (AOSP libs/hwui/utils/Blur.cpp).
+    public static float AndroidBlurSigmaPx(float radiusPx) =>
+        radiusPx>0 ? .57735f*radiusPx+.5f : 0;
 
     public static RegionLuminanceSummary EvaluateRegionLuminance(
         ReadOnlySpan<byte> bgra,

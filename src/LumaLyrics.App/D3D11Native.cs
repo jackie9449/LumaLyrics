@@ -33,6 +33,12 @@ internal static class D3D11Native
     internal const uint D3D11_FILTER_MIN_MAG_MIP_LINEAR = 0x15;
     internal const uint D3D11_TEXTURE_ADDRESS_CLAMP = 3;
     internal const uint D3D11_MAP_READ = 1;
+    internal const uint D3D11_MAP_FLAG_DO_NOT_WAIT = 0x100000;
+    internal const uint DXGI_PRESENT_DO_NOT_WAIT = 0x8;
+    internal const int DXGI_ERROR_WAS_STILL_DRAWING = unchecked((int)0x887A000A);
+    internal const uint D3D11_QUERY_OCCLUSION = 1;
+    internal const uint D3D11_ASYNC_GETDATA_DONOTFLUSH = 1;
+
 
     internal const int DXGI_ERROR_WAIT_TIMEOUT = unchecked((int)0x887A0027);
     internal const int DXGI_ERROR_ACCESS_LOST = unchecked((int)0x887A0026);
@@ -90,6 +96,9 @@ internal static class D3D11Native
         public uint MaxAnisotropy, ComparisonFunc;
         public float BorderR, BorderG, BorderB, BorderA, MinLOD, MaxLOD;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct QueryDesc { public uint Query, MiscFlags; }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct BufferDesc
@@ -279,6 +288,7 @@ internal static class D3D11Native
     delegate int CreateSrvFn(nint device, nint resource, nint desc, out nint srv);
     delegate int CreateRtvFn(nint device, nint resource, nint desc, out nint rtv);
     delegate int CreateShaderFn(nint device, byte[] bytecode, nuint length, nint linkage, out nint shader);
+    delegate int CreateQueryFn(nint device, ref QueryDesc desc, out nint query);
     delegate int CreateSamplerFn(nint device, ref SamplerDesc desc, out nint sampler);
     delegate void GetTex2DDescFn(nint tex, out Texture2DDesc desc);
 
@@ -321,6 +331,12 @@ internal static class D3D11Native
     internal static int DeviceCreateSampler(nint device, ref SamplerDesc desc, out nint sampler) =>
         Marshal.GetDelegateForFunctionPointer<CreateSamplerFn>(Vtbl(device, 23))(device, ref desc, out sampler);
 
+    internal static int DeviceCreateOcclusionQuery(nint device, out nint query)
+    {
+        var desc=new QueryDesc{Query=D3D11_QUERY_OCCLUSION};
+        return Marshal.GetDelegateForFunctionPointer<CreateQueryFn>(Vtbl(device,24))(device,ref desc,out query);
+    }
+
     internal static void Texture2DGetDesc(nint texture, out Texture2DDesc desc) =>
         Marshal.GetDelegateForFunctionPointer<GetTex2DDescFn>(Vtbl(texture, 10))(texture, out desc);
 
@@ -337,6 +353,9 @@ internal static class D3D11Native
     delegate void CopySubresourceRegionFn(nint ctx, nint dst, uint dstSub, uint dstX, uint dstY, uint dstZ, nint src, uint srcSub, ref Box box);
     delegate void CopyResourceFn(nint ctx, nint dst, nint src);
     delegate void UpdateSubresourceFn(nint ctx, nint dst, uint dstSub, nint dstBox, nint srcData, uint srcRowPitch, uint srcDepthPitch);
+    delegate void QueryOpFn(nint ctx,nint query);
+    delegate int QueryDataFn(nint ctx,nint query,out ulong value,uint size,uint flags);
+    delegate void FlushFn(nint ctx);
     delegate void ClearRtvFn(nint ctx, nint rtv, float[] color);
 
     internal static void ContextPsSetShaderResources(nint ctx, nint srv)
@@ -345,6 +364,19 @@ internal static class D3D11Native
         Marshal.GetDelegateForFunctionPointer<SetObjectsFn>(Vtbl(ctx, 8))(ctx, 0, 1, arr);
     }
 
+    internal static void ContextPsSetTwoShaderResources(nint ctx,nint first,nint second)
+    {
+        nint[] arr=[first,second];
+        Marshal.GetDelegateForFunctionPointer<SetObjectsFn>(Vtbl(ctx,8))(ctx,0,2,arr);
+    }
+    internal static void ContextBeginQuery(nint ctx,nint query)=>
+        Marshal.GetDelegateForFunctionPointer<QueryOpFn>(Vtbl(ctx,27))(ctx,query);
+    internal static void ContextEndQuery(nint ctx,nint query)=>
+        Marshal.GetDelegateForFunctionPointer<QueryOpFn>(Vtbl(ctx,28))(ctx,query);
+    internal static int ContextReadOcclusionQuery(nint ctx,nint query,out ulong samples)=>
+        Marshal.GetDelegateForFunctionPointer<QueryDataFn>(Vtbl(ctx,29))(ctx,query,out samples,8,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    internal static void ContextFlush(nint ctx)=>
+        Marshal.GetDelegateForFunctionPointer<FlushFn>(Vtbl(ctx,111))(ctx);
     internal static void ContextPsSetShader(nint ctx, nint ps) =>
         Marshal.GetDelegateForFunctionPointer<SetShaderFn>(Vtbl(ctx, 9))(ctx, ps, 0, 0);
 
@@ -360,8 +392,8 @@ internal static class D3D11Native
     internal static void ContextDraw(nint ctx, uint vertexCount, uint startVertex = 0) =>
         Marshal.GetDelegateForFunctionPointer<DrawFn>(Vtbl(ctx, 13))(ctx, vertexCount, startVertex);
 
-    internal static int ContextMap(nint ctx, nint resource, uint mapType, out MappedSubresource mapped) =>
-        Marshal.GetDelegateForFunctionPointer<MapFn>(Vtbl(ctx, 14))(ctx, resource, 0, mapType, 0, out mapped);
+    internal static int ContextMap(nint ctx, nint resource, uint mapType, out MappedSubresource mapped,uint flags=0) =>
+        Marshal.GetDelegateForFunctionPointer<MapFn>(Vtbl(ctx, 14))(ctx, resource, 0, mapType, flags, out mapped);
 
     internal static void ContextUnmap(nint ctx, nint resource) =>
         Marshal.GetDelegateForFunctionPointer<UnmapFn>(Vtbl(ctx, 15))(ctx, resource, 0);

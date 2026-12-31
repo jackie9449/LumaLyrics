@@ -10,7 +10,7 @@
 
 ## 下载安装
 
-支持 **Windows 10 2004（内部版本 19041）及以上和 Windows 11，限 x64**。当前源码版本是 **1.5.0**。如果只想装来用，请到[发布页](https://github.com/jackie9449/LumaLyrics/releases)选安装包，页面上的版本号可能比源码早。
+支持 **Windows 10 2004（内部版本 19041）及以上和 Windows 11，限 x64**。当前源码版本是 **1.5.1**。如果只想装来用，请到[发布页](https://github.com/jackie9449/LumaLyrics/releases)选安装包，页面上的版本号可能比源码早。
 
 | 选哪个 | 怎么用 |
 | --- | --- |
